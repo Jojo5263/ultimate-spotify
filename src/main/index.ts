@@ -2,6 +2,8 @@ import { app, BrowserWindow, ipcMain, powerSaveBlocker, screen, Menu } from 'ele
 import { dirname, join } from 'path'
 import { homedir } from 'os'
 import { execFile } from 'child_process'
+import { createServer, type Server as HttpServer } from 'http'
+import { readFile } from 'fs/promises'
 import { promisify } from 'util'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 
@@ -46,6 +48,8 @@ let mainWindow: BrowserWindow | null = null
 let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
 let wakeLockId: number | null = null
+let rendererServer: HttpServer | null = null
+let rendererServerUrl: string | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
 function settingsFile(): string {
@@ -135,6 +139,56 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4'
+}
+
+/**
+ * Dient den Renderer-Dateien über http://127.0.0.1:<port> aus. YouTube-Embeds
+ * (Musikvideos) verweigern file://-Dokumenten den Player (Fehler 152/153);
+ * mit einer echten http-Origin funktionieren sie wie im Browser.
+ */
+async function startRendererServer(rendererDir: string): Promise<string> {
+  const root = rendererDir
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+        let pathname = decodeURIComponent(url.pathname)
+        if (pathname === '/') pathname = '/index.html'
+        const filePath = join(root, pathname)
+        if (!filePath.startsWith(root)) {
+          res.writeHead(403).end('Forbidden')
+          return
+        }
+        const data = await readFile(filePath)
+        const ext = filePath.slice(filePath.lastIndexOf('.'))
+        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' })
+        res.end(data)
+      } catch {
+        res.writeHead(404).end('Not found')
+      }
+    })()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  rendererServer = server
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Renderer server has no port')
+  return `http://127.0.0.1:${address.port}/`
+}
+
 function createWindow(): void {
   const target = resolveTargetDisplay()
   const bounds = target.bounds
@@ -178,6 +232,8 @@ function createWindow(): void {
   const rendererUrl = process.env['ELECTRON_RENDERER_URL']
   if (rendererUrl) {
     void mainWindow.loadURL(rendererUrl)
+  } else if (rendererServerUrl) {
+    void mainWindow.loadURL(rendererServerUrl)
   } else {
     void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
@@ -347,13 +403,20 @@ if (!gotLock) {
     }
   })
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     loadSettings()
     hub = createHubController({
       configPath: join(app.getPath('userData'), 'hub.config.json'),
       statePath: join(app.getPath('userData'), '.hub-state.json')
     })
     configureVideo(app.getPath('userData'))
+    if (!process.env['ELECTRON_RENDERER_URL']) {
+      try {
+        rendererServerUrl = await startRendererServer(join(__dirname, '../renderer'))
+      } catch (err) {
+        console.error('[partyfy] renderer server failed, falling back to file://', err)
+      }
+    }
     registerIpc()
 
     const resolved = resolveTargetDisplay()
@@ -397,5 +460,6 @@ if (!gotLock) {
       }
     }
     bridge?.stop()
+    rendererServer?.close()
   })
 }

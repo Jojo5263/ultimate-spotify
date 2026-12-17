@@ -89,10 +89,11 @@ function saveCache(): void {
 }
 
 export function videoCacheKey(query: VideoQuery): string {
-  if (query.uri) return query.uri
+  // v3: Ranking-/Filter-Änderungen invalidieren ältere (ggf. falsche) Einträge.
+  if (query.uri) return `v3:${query.uri}`
   const artists = query.artists.map((a) => normalizeText(a)).join('|')
   const dur = query.durationMs ? Math.round(query.durationMs / 1000) : 0
-  return `${normalizeText(query.trackName)}::${artists}::${dur}`
+  return `v3:${normalizeText(query.trackName)}::${artists}::${dur}`
 }
 
 function normalizeText(input: string): string {
@@ -130,6 +131,8 @@ export type VideoCandidate = {
   channelTitle: string
   durationMs: number
   embeddable: boolean
+  /** true, wenn die Region DE in contentRestriction ausgeschlossen ist */
+  blockedInRegion: boolean
 }
 
 type ScoredCandidate = { candidate: VideoCandidate; score: number; titleScore: number }
@@ -148,7 +151,12 @@ function scoreCandidate(candidate: VideoCandidate, query: VideoQuery): ScoredCan
   )
   if (channelIsArtist) score += 6
   if (channelNorm.includes('vevo')) score += 5
-  if (candidate.channelTitle.toLowerCase().includes('- topic')) score += 3
+  // Topic-Videos sind oft statisch oder regional blockiert – nur als Fallback.
+  if (candidate.channelTitle.toLowerCase().includes('- topic')) score -= 4
+
+  // Künstlername im Titel (z. B. "Kilian437 x Jonzon104 - Rodeo") ist ein starkes Signal.
+  const titleHasArtist = artistNorms.some((artist) => artist.length >= 3 && titleNorm.includes(artist))
+  if (titleHasArtist) score += 3
 
   const titleLower = candidate.title.toLowerCase()
   if (titleLower.includes('official video') || titleLower.includes('official music video')) score += 6
@@ -188,7 +196,7 @@ export function pickBestVideo(
   query: VideoQuery
 ): VideoInfo | null {
   const scored = candidates
-    .filter((candidate) => candidate.embeddable)
+    .filter((candidate) => candidate.embeddable && !candidate.blockedInRegion)
     .map((candidate) => scoreCandidate(candidate, query))
     .sort((a, b) => b.score - a.score)
   const best = scored[0]
@@ -222,11 +230,22 @@ async function fetchJson(url: string): Promise<unknown> {
 }
 
 type SearchItem = { id?: { videoId?: string } }
+type ContentRestriction = { allowed?: string[]; blocked?: string[] }
+
 type VideoDetailItem = {
   id?: string
   snippet?: { title?: string; channelTitle?: string }
-  contentDetails?: { duration?: string }
+  contentDetails?: { duration?: string; contentRestriction?: ContentRestriction[] }
   status?: { embeddable?: boolean }
+}
+
+function blockedInGermany(restr: ContentRestriction[] | undefined): boolean {
+  if (!restr || restr.length === 0) return false
+  for (const entry of restr) {
+    if (Array.isArray(entry.allowed) && !entry.allowed.includes('DE')) return true
+    if (Array.isArray(entry.blocked) && entry.blocked.includes('DE')) return true
+  }
+  return false
 }
 
 /**
@@ -251,7 +270,7 @@ export async function searchVideo(query: VideoQuery): Promise<VideoInfo | null> 
     const url = `${SEARCH_BASE}?${new URLSearchParams({
       part: 'snippet',
       type: 'video',
-      maxResults: '8',
+      maxResults: '12',
       q,
       key: apiKey
     }).toString()}`
@@ -286,7 +305,8 @@ export async function searchVideo(query: VideoQuery): Promise<VideoInfo | null> 
         title: item.snippet?.title ?? '',
         channelTitle: item.snippet?.channelTitle ?? '',
         durationMs: parseIsoDuration(item.contentDetails?.duration ?? ''),
-        embeddable: item.status?.embeddable !== false
+        embeddable: item.status?.embeddable !== false,
+        blockedInRegion: blockedInGermany(item.contentDetails?.contentRestriction)
       }))
   } catch (err) {
     console.warn('[partyfy] YouTube video details failed:', err instanceof Error ? err.message : err)

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import type { TrackInfo, VideoInfo } from '@shared/types'
 
 const DEMO_VIDEO: VideoInfo = {
-  videoId: 'dQw4w9WgXcQ',
+  // Big Buck Bunny (CC-BY, weltweit einbettbar) – bewusst kein Mainstream-Label-Video,
+  // das in DE region-blockiert sein könnte.
+  videoId: 'aqz-KE-bpKQ',
   title: 'Demo Music Video',
   channel: 'Demo',
   kind: 'official',

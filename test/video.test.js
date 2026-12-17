@@ -70,12 +70,12 @@ describe('videoCacheKey', () => {
   test('prefers track uri', () => {
     assert.equal(
       videoCacheKey({ uri: 'spotify:track:x', trackName: 'A B', artists: ['C'], durationMs: 1000 }),
-      'spotify:track:x'
+      'v3:spotify:track:x'
     )
   })
 
   test('falls back to normalized title/artist/duration', () => {
     const key = videoCacheKey({ trackName: 'Midnight City!', artists: ['M83'], durationMs: 244400 })
-    assert.equal(key, 'midnight city::m83::244')
+    assert.equal(key, 'v3:midnight city::m83::244')
   })
 })
