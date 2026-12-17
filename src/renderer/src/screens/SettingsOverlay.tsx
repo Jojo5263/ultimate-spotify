@@ -285,7 +285,7 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             />
             <span>
               <b>Musikvideos anzeigen</b>
-              <span className="sp-field-hint">Stummes Video als Hintergrund im Now-Playing-Bildschirm (ohne Key deaktiviert).</span>
+              <span className="sp-field-hint">Stummes Video im Now-Playing-Bildschirm (ohne Key deaktiviert).</span>
             </span>
           </label>
 
@@ -301,8 +301,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               onChange={(e) => setGeminiKeyDraft(e.target.value)}
             />
             <div className="sp-field-hint">
-              Für KI-Songtexte: fehlende Texte werden mit Gemini generiert bzw. live aus dem Audio transkribiert
-              (sparsam: ein Call pro Song, gecacht). Wird nur lokal gespeichert, nie im Repo.
+              Für automatisch ergänzte Songtexte (generiert oder live aus dem Audio erstellt, sparsam: ein Call
+              pro Song, gecacht). Wird nur lokal gespeichert, nie im Repo.
             </div>
           </div>
 
@@ -313,8 +313,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               onChange={(e) => update('geminiEnabled', e.target.checked)}
             />
             <span>
-              <b>KI-Songtext automatisch nutzen</b>
-              <span className="sp-field-hint">Wenn ein Song keinen synchronisierten Text hat, wird er mit Gemini generiert/transkribiert.</span>
+              <b>Songtext automatisch ergänzen</b>
+              <span className="sp-field-hint">Wenn ein Song keinen synchronisierten Text hat, wird er automatisch erstellt bzw. getaktet.</span>
             </span>
           </label>
 

@@ -14,7 +14,6 @@ type Props = {
   globalOffsetMs: number
   /** 'precise' = Füllung folgt der exakten Position; 'line' = nur aktuelle Zeile markieren. */
   mode: KaraokeMode
-  loadingText?: string
   onGlobalOffsetChange: (ms: number) => void
   onClose: () => void
   onRetry: () => void
@@ -28,12 +27,6 @@ function sourceLabel(source: LyricsResult['source']): string {
       return 'Lyrics.ovh'
     case 'demo':
       return 'Demo'
-    case 'gemini-generated':
-      return 'KI-generiert'
-    case 'gemini-transcribed':
-      return 'KI-Transkription'
-    case 'gemini-timestamped':
-      return 'KI-Zeitmarken'
     default:
       return ''
   }
@@ -413,13 +406,13 @@ function KaraokeBackdrop({ cover }: { cover?: string }): React.JSX.Element {
 /* Zustände: Laden / Instrumental / Nicht gefunden / Fehler           */
 /* ------------------------------------------------------------------ */
 
-function LoadingState({ track, text }: { track: TrackInfo; text?: string }): React.JSX.Element {
+function LoadingState({ track }: { track: TrackInfo }): React.JSX.Element {
   return (
     <div className="sp-karaoke-state">
       <div className="sp-karaoke-state-icon sp-karaoke-state-icon--pulse">
         <IconMic />
       </div>
-      <h2 className="sp-karaoke-state-title">{text ?? 'Songtext wird geladen …'}</h2>
+      <h2 className="sp-karaoke-state-title">Songtext wird geladen …</h2>
       <p className="sp-karaoke-state-text">
         {track.name} · {track.artists.join(', ') || 'Unbekannter Artist'}
       </p>
@@ -472,7 +465,6 @@ export function KaraokeOverlay({
   loading,
   globalOffsetMs,
   mode,
-  loadingText,
   onGlobalOffsetChange,
   onClose,
   onRetry
@@ -638,7 +630,18 @@ export function KaraokeOverlay({
 
   const sourceInfo =
     found && lyrics
-      ? `${sourceLabel(lyrics.source)}${lyrics.source === 'demo' ? '' : ` · ${lyrics.hasWordSync ? 'wortgenau' : lyrics.synced ? 'synchronisiert' : 'ohne Zeitmarker'}`}`
+      ? [
+          sourceLabel(lyrics.source),
+          lyrics.source === 'demo'
+            ? ''
+            : lyrics.hasWordSync
+              ? 'wortgenau'
+              : lyrics.synced
+                ? 'synchronisiert'
+                : 'ohne Zeitmarker'
+        ]
+          .filter(Boolean)
+          .join(' · ')
       : ''
 
   const inGap = synced && currentIndex >= 0 && highlightIndex === -1
@@ -703,7 +706,7 @@ export function KaraokeOverlay({
 
       <main className="sp-karaoke-stage">
         {loading || !lyrics ? (
-          <LoadingState track={track} text={loadingText} />
+          <LoadingState track={track} />
         ) : lyrics.status === 'instrumental' ? (
           <MessageState
             kind="instrumental"

@@ -65,11 +65,6 @@ export default function App(): React.JSX.Element {
   })
   const effectiveLyrics = aiLyrics.aiLyrics ?? lyricsState.lyrics
   const effectiveLyricsLoading = lyricsState.loading || aiLyrics.busy
-  const lyricsLoadingText = aiLyrics.transcribing
-    ? 'KI transkribiert live …'
-    : aiLyrics.generating
-      ? 'Songtext wird mit KI generiert …'
-      : undefined
 
   const handleLyricOffsetChange = useCallback((ms: number) => {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })
@@ -340,7 +335,6 @@ export default function App(): React.JSX.Element {
             track={track}
             lyrics={effectiveLyrics}
             loading={effectiveLyricsLoading}
-            loadingText={lyricsLoadingText}
             globalOffsetMs={settings.lyricOffsetMs ?? 0}
             mode={settings.karaokeMode ?? 'precise'}
             onGlobalOffsetChange={handleLyricOffsetChange}
