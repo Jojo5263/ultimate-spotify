@@ -63,8 +63,21 @@ export default function App(): React.JSX.Element {
     enabled: settings?.geminiEnabled ?? true,
     demo: demoActive
   })
-  const effectiveLyrics = aiLyrics.aiLyrics ?? lyricsState.lyrics
-  const effectiveLyricsLoading = lyricsState.loading || aiLyrics.busy
+  const existing = lyricsState.lyrics
+  const existingSynced = existing?.status === 'found' && existing.synced ? existing : null
+  const existingPlain = existing?.status === 'found' && !existing.synced ? existing : null
+  const aiResult = aiLyrics.aiLyrics
+  // Vorrang: vorhandener synchronisierter Text > getakteter Bestandstext >
+  // vorhandener Plain-Text > rein ergänzter Text. Laden zeigt nur, solange
+  // es noch gar keinen Text gibt.
+  const effectiveLyrics =
+    existingSynced ??
+    (aiResult?.source === 'gemini-timestamped' ? aiResult : null) ??
+    existingPlain ??
+    aiResult ??
+    existing
+  const hasAnyText = Boolean(existingSynced || existingPlain || aiResult)
+  const effectiveLyricsLoading = lyricsState.loading || (aiLyrics.busy && !hasAnyText)
 
   const handleLyricOffsetChange = useCallback((ms: number) => {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })

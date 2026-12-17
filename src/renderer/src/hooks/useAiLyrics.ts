@@ -69,6 +69,11 @@ export function useAiLyrics({
   useEffect(() => {
     const off = window.partyfy.onAiLines((event) => {
       if (track && event.uri && track.uri && event.uri !== track.uri) return
+      if (event.complete && event.lines.length === 0) {
+        // Session ohne Ergebnis beendet (z. B. Aufnahme fehlgeschlagen)
+        setState({ phase: 'idle' })
+        return
+      }
       setState({
         phase: 'transcribing',
         result: { source: event.source, lines: event.lines }
@@ -77,6 +82,27 @@ export function useAiLyrics({
     return off
   }, [track])
 
+  // Trackwechsel: Ergebnis/Busy des vorherigen Songs verwerfen.
+  const prevTrackKeyRef = useRef(trackKey)
+  useEffect(() => {
+    if (prevTrackKeyRef.current !== trackKey) {
+      prevTrackKeyRef.current = trackKey
+      setState({ phase: 'idle' })
+    }
+  }, [trackKey])
+
+  // Watchdog: Kommt trotz laufender Session kein einziges Ergebnis,
+  // nicht ewig im Ladezustand hängen bleiben.
+  const transcribingResult = state.phase === 'transcribing' ? state.result : null
+  useEffect(() => {
+    if (state.phase !== 'transcribing' || transcribingResult) return
+    const id = window.setTimeout(() => {
+      void window.partyfy.stopAiTranscription()
+      setState({ phase: 'idle' })
+    }, 90000)
+    return () => window.clearTimeout(id)
+  }, [state.phase, transcribingResult])
+
   useEffect(() => {
     if (!karaokeOpen || !track || demo || !enabled || !keyOk) {
       setState({ phase: 'idle' })
@@ -84,7 +110,11 @@ export function useAiLyrics({
     }
     if (lyricsLoading || !lyrics) return
     if (lyrics.status === 'found' && lyrics.synced) {
+      // Vorhandener synchronisierter Text hat immer Vorrang – Session stoppen
+      // und Busy-Zustand eines vorherigen Songs zurücksetzen.
       startedForRef.current = trackKey
+      setState({ phase: 'idle' })
+      void window.partyfy.stopAiTranscription()
       return
     }
     if (startedForRef.current === trackKey) return

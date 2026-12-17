@@ -117,6 +117,19 @@ export async function startTranscription(opts: {
     chain = chain.then(drain).catch(() => undefined)
   })
 
+  // ffmpeg stirbt unerwartet (z. B. Quelle weg): Ergebnis als fertig melden,
+  // damit die UI nicht ewig im Ladezustand hängt.
+  const onUnexpectedEnd = (): void => {
+    if (stopped) return
+    stopped = true
+    if (lines.length >= 4) {
+      setCachedAiResult(aiCacheKey(opts.query), { source, lines: [...lines] })
+    }
+    opts.onLines({ uri, source, lines: [...lines], complete: true })
+  }
+  ffmpeg.on('error', onUnexpectedEnd)
+  ffmpeg.on('exit', onUnexpectedEnd)
+
   const session: Session = {
     stop: async () => {
       if (stopped) return
