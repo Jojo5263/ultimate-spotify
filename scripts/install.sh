@@ -42,7 +42,17 @@ fi
 echo "==> Build ..."
 npm run build
 
+# --- Desktop-Integration (Eintrag im Anwendungsmenü + Icon) ---
+echo "==> Installiere Desktop-Eintrag (Anwendungsmenü) ..."
+mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+sed "s|__ULTIMATE_SPOTIFY_DIR__|${PWD}|g" contrib/ultimate-spotify.desktop \
+  > ~/.local/share/applications/ultimate-spotify.desktop
+cp assets/ultimate-spotify.svg ~/.local/share/icons/hicolor/scalable/apps/ultimate-spotify.svg
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database ~/.local/share/applications 2>/dev/null || true
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q ~/.local/share/icons/hicolor 2>/dev/null || true
+echo "    Ultimate Spotify ist jetzt im Anwendungsmenü zu finden."
+
 echo
-echo "Fertig! Jetzt starten mit:"
-echo "  ./scripts/start-display.sh"
+echo "Fertig! Starten mit:"
+echo "  ./scripts/start-display.sh   (oder über das Anwendungsmenü)"
 echo "Danach einmalig in der App (F1): Jam-Link setzen (und optional API-Keys)."

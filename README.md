@@ -167,6 +167,8 @@ installiert die Dependencies und baut die App. Start danach wie gewohnt:
 ./scripts/start-display.sh
 ```
 
+Danach ist **Ultimate Spotify** auch im Anwendungsmenü zu finden (Icon + Eintrag unter `~/.local/share/applications/`). Soloist muss einmalig installiert und in Spotify eingeloggt sein (siehe Abschnitt „Soloist“); Jam-Link/API-Keys einmalig unter `F1` setzen.
+
 Kein Autostart nötig: Soloist muss einmalig installiert und in Spotify
 eingeloggt sein (siehe Abschnitt „Soloist“), danach reicht das Start-Skript.
 Jam-Link/API-Keys einmalig unter `F1` setzen – sie werden lokal gespeichert.

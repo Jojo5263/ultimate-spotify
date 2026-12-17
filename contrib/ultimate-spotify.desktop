@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Ultimate Spotify
+GenericName=Party-Display mit Karaoke und Audio-Hub
+Comment=Spotify-Party-Display (Soloist/Jam) mit Karaoke und synchronem Multi-Output-Audio
+Exec=__ULTIMATE_SPOTIFY_DIR__/scripts/start-display.sh
+Icon=ultimate-spotify
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=spotify;karaoke;party;jam;audio;hub;
+StartupWMClass=partyfy-display
