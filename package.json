@@ -1,0 +1,25 @@
+{
+  "name": "ultimate-spotify",
+  "version": "0.1.0",
+  "description": "Ultimate Spotify — multimedia hub: one audio source, synchronously on every output (wired + Bluetooth)",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "ultimate-hub": "./src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "start": "node src/cli.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "pipewire",
+    "bluetooth",
+    "dolby",
+    "multiroom",
+    "audio-routing"
+  ],
+  "license": "UNLICENSED"
+}
