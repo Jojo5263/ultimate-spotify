@@ -1,19 +1,25 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import type { DisplayInfo, Settings } from '@shared/types'
+import type { DisplayInfo, HubStatus, Settings } from '@shared/types'
 import { IconClose } from '../components/Icons'
 
 type Props = {
   settings: Settings
   onClose: () => void
+  onOpenHub?: () => void
 }
 
-export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element {
+export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.JSX.Element {
   const [draft, setDraft] = useState<Settings>(settings)
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
   const [saving, setSaving] = useState(false)
   const [keyDraft, setKeyDraft] = useState('')
   const [keyConfigured, setKeyConfigured] = useState(false)
+  const [soloistKeyDraft, setSoloistKeyDraft] = useState('')
+  const [soloistKeyConfigured, setSoloistKeyConfigured] = useState(false)
+  const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
+  const [restarting, setRestarting] = useState(false)
+  const [restartMsg, setRestartMsg] = useState('')
 
   useEffect(() => {
     let alive = true
@@ -29,6 +35,18 @@ export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element
         if (alive) setKeyConfigured(status.configured)
       })
       .catch(() => undefined)
+    void window.partyfy
+      .getSoloistKeyStatus()
+      .then((status) => {
+        if (alive) setSoloistKeyConfigured(status.configured)
+      })
+      .catch(() => undefined)
+    void window.partyfy
+      .getHubStatus()
+      .then((status) => {
+        if (alive) setHubStatus(status)
+      })
+      .catch(() => undefined)
     return () => {
       alive = false
     }
@@ -38,12 +56,32 @@ export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element
     setDraft((d) => ({ ...d, [key]: value }))
   }
 
+  const restartSoloist = async (): Promise<void> => {
+    setRestarting(true)
+    setRestartMsg('')
+    try {
+      const result = await window.partyfy.restartSoloist()
+      setRestartMsg(result.ok ? 'Soloist wurde neu gestartet.' : `Fehler: ${result.error ?? 'unbekannt'}`)
+    } catch (err) {
+      setRestartMsg(`Fehler: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setRestarting(false)
+    }
+  }
+
+  const hubLine = !hubStatus
+    ? 'Status wird geladen …'
+    : `${hubStatus.running ? 'Läuft' : 'Gestoppt'} · ${hubStatus.outputs.filter((o) => o.enabled).length} Ausgang/Ausgänge aktiv · Standard: ${hubStatus.defaultSink ?? '—'}`
+
   const save = async (): Promise<void> => {
     if (saving) return
     setSaving(true)
     try {
       if (keyDraft.trim()) {
         await window.partyfy.setVideoKey(keyDraft.trim())
+      }
+      if (soloistKeyDraft.trim()) {
+        await window.partyfy.setSoloistKey(soloistKeyDraft.trim())
       }
       const next = await window.partyfy.setSettings({
         ...draft,
@@ -239,6 +277,41 @@ export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element
               <span className="sp-field-hint">Stummes Video als Hintergrund im Now-Playing-Bildschirm (ohne Key deaktiviert).</span>
             </span>
           </label>
+
+          <div className="sp-field">
+            <label htmlFor="soloistKey">Soloist API-Key{soloistKeyConfigured ? ' · hinterlegt' : ''}</label>
+            <input
+              id="soloistKey"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={soloistKeyConfigured ? '•••••••• (neu eingeben zum Ersetzen)' : 'Key eingeben'}
+              value={soloistKeyDraft}
+              onChange={(e) => setSoloistKeyDraft(e.target.value)}
+            />
+            <div className="sp-field-hint">
+              Wird lokal in <code>~/.local/share/soloist/credentials/api_key</code> gespeichert (0600), nie im Repo.
+              Nach dem Ändern Soloist neu starten.
+            </div>
+            <div className="sp-settings-row-actions">
+              <button type="button" className="sp-btn sp-btn--ghost" onClick={() => void restartSoloist()} disabled={restarting}>
+                {restarting ? 'Startet …' : 'Soloist neu starten'}
+              </button>
+              {restartMsg ? <span className="sp-field-hint">{restartMsg}</span> : null}
+            </div>
+          </div>
+
+          <div className="sp-field">
+            <label>Audio-Hub</label>
+            <div className="sp-field-hint">{hubLine}</div>
+            {onOpenHub ? (
+              <div className="sp-settings-row-actions">
+                <button type="button" className="sp-btn sp-btn--ghost" onClick={onOpenHub}>
+                  Audio-Hub öffnen (H)
+                </button>
+              </div>
+            ) : null}
+          </div>
 
           <label className="sp-checkbox-row">
             <input type="checkbox" checked={draft.demo} onChange={(e) => update('demo', e.target.checked)} />

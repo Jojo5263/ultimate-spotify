@@ -76,7 +76,7 @@ Spotify hat **keine Jam-API** – der Beitrittslink muss einmal aus der Spotify-
 - **Idle / Jam** – Riesiger Jam-QR-Code, „Als Nächstes"/„Zuletzt"-Liste; bei Pause mit Hinweis auf den pausierten Track.
 - **Pairing** – Anleitung, solange Soloist noch nicht mit Spotify verbunden ist.
 - **Soloist offline** – wenn der Dienst nicht erreichbar ist; verbindet automatisch neu.
-- **Einstellungen** (`F1`) – Jam-Link, Ticker-Text, Soloist-URL, Bildschirmauswahl, Hintergrund-Blur, Karaoke-Zeitversatz (global), Karaoke-Modus (Positionsgenau/Zeile), Demo-Modus.
+- **Einstellungen** (`F1`) – Jam-Link, Ticker-Text, Soloist-URL, Bildschirmauswahl, Hintergrund-Blur, Karaoke-Zeitversatz (global), Karaoke-Modus (Positionsgenau/Zeile), YouTube-API-Key, Soloist-API-Key (inkl. Dienst-Neustart), Audio-Hub-Status, Demo-Modus.
 
 ### Woher kommen die Songtexte?
 

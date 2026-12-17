@@ -349,7 +349,17 @@ export default function App(): React.JSX.Element {
       </AnimatePresence>
 
       <AnimatePresence>
-        {showSettings ? <SettingsOverlay key="settings" settings={settings} onClose={() => setShowSettings(false)} /> : null}
+        {showSettings ? (
+          <SettingsOverlay
+            key="settings"
+            settings={settings}
+            onClose={() => setShowSettings(false)}
+            onOpenHub={() => {
+              setShowSettings(false)
+              setHubOpen(true)
+            }}
+          />
+        ) : null}
       </AnimatePresence>
     </div>
   )

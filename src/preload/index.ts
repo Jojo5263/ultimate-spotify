@@ -35,6 +35,10 @@ const api: PartyfyApi = {
   getVideo: (query: VideoQuery) => ipcRenderer.invoke('video:get', query) as Promise<VideoInfo | null>,
   getVideoKeyStatus: () => ipcRenderer.invoke('video:key-status') as Promise<{ configured: boolean }>,
   setVideoKey: (key: string) => ipcRenderer.invoke('video:set-key', key) as Promise<{ configured: boolean }>,
+  getSoloistKeyStatus: () => ipcRenderer.invoke('soloist:key-status') as Promise<{ configured: boolean }>,
+  setSoloistKey: (key: string) => ipcRenderer.invoke('soloist:set-key', key) as Promise<{ configured: boolean }>,
+  restartSoloist: () =>
+    ipcRenderer.invoke('soloist:restart') as Promise<{ ok: boolean; error?: string }>,
   getHubStatus: () => ipcRenderer.invoke('hub:status') as Promise<HubStatus>,
   hubStart: () => ipcRenderer.invoke('hub:start') as Promise<HubStatus>,
   hubStop: () => ipcRenderer.invoke('hub:stop') as Promise<HubStatus>,

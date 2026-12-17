@@ -1,6 +1,11 @@
 import { app, BrowserWindow, ipcMain, powerSaveBlocker, screen, Menu } from 'electron'
-import { join } from 'path'
+import { dirname, join } from 'path'
+import { homedir } from 'os'
+import { execFile } from 'child_process'
+import { promisify } from 'util'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+
+const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
 import { getLyrics } from './lyrics'
@@ -257,6 +262,29 @@ function registerIpc(): void {
   ipcMain.handle('video:set-key', (_event, key: string) => {
     setYouTubeApiKey(key)
     return { configured: hasYouTubeApiKey() }
+  })
+
+  const soloistApiKeyPath = (): string => {
+    const dataHome = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
+    return join(dataHome, 'soloist', 'credentials', 'api_key')
+  }
+  ipcMain.handle('soloist:key-status', () => ({ configured: existsSync(soloistApiKeyPath()) }))
+  ipcMain.handle('soloist:set-key', (_event, key: string) => {
+    const trimmed = String(key ?? '').trim()
+    if (trimmed) {
+      const path = soloistApiKeyPath()
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, trimmed + '\n', { mode: 0o600 })
+    }
+    return { configured: existsSync(soloistApiKeyPath()) }
+  })
+  ipcMain.handle('soloist:restart', async () => {
+    try {
+      await execFileAsync('systemctl', ['--user', 'restart', 'soloist.service'], { timeout: 15000 })
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
 
   const requireHub = (): HubController => {
