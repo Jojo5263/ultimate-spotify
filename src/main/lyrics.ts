@@ -524,16 +524,29 @@ async function resolveLyrics(query: LyricsQuery): Promise<LyricsResult> {
     return { status: 'not-found', synced: false, source: null, lines: [] }
   }
 
+  // Alle Quellen parallel anfragen (LRCLIB, AMLL, Captions) – die Kette
+  // wartet nur auf die langsamste, statt sie seriell zu durchlaufen.
   let lrclibReachable = false
-  let lrclibMatch: LrclibTrack | null = null
-
-  try {
-    const found = await findLrclibMatch(query)
-    lrclibMatch = found.track
-    lrclibReachable = found.reachable
-  } catch (err) {
-    console.warn('[partyfy] LRCLIB lookup failed:', err instanceof Error ? err.message : err)
-  }
+  const [lrclibFound, amll, captionLines] = await Promise.all([
+    findLrclibMatch(query)
+      .then((found) => {
+        lrclibReachable = found.reachable
+        return found.track
+      })
+      .catch((err) => {
+        console.warn('[partyfy] LRCLIB lookup failed:', err instanceof Error ? err.message : err)
+        return null
+      }),
+    fetchAmllLyrics(query).catch((err) => {
+      console.warn('[partyfy] AMLL lookup failed:', err instanceof Error ? err.message : err)
+      return null
+    }),
+    fetchYouTubeCaptionLyrics(query).catch((err) => {
+      console.warn('[partyfy] YouTube captions lookup failed:', err instanceof Error ? err.message : err)
+      return null
+    })
+  ])
+  const lrclibMatch = lrclibFound
 
   if (typeof lrclibMatch?.syncedLyrics === 'string' && lrclibMatch.syncedLyrics.trim()) {
     const parsed = parseLrc(lrclibMatch.syncedLyrics)
@@ -552,34 +565,22 @@ async function resolveLyrics(query: LyricsQuery): Promise<LyricsResult> {
     }
   }
 
-  // AMLL TTML-Datenbank: exakt per Spotify-ID, sonst per Suche (wortgenau).
-  try {
-    const amll = await fetchAmllLyrics(query)
-    if (amll) {
-      return {
-        status: 'found',
-        synced: true,
-        source: 'amll',
-        lines: amll.lines,
-        hasWordSync: amll.hasWordSync || undefined
-      }
+  if (amll) {
+    return {
+      status: 'found',
+      synced: true,
+      source: 'amll',
+      lines: amll.lines,
+      hasWordSync: amll.hasWordSync || undefined
     }
-  } catch (err) {
-    console.warn('[partyfy] AMLL lookup failed:', err instanceof Error ? err.message : err)
   }
 
   if (lrclibMatch?.instrumental) {
     return { status: 'instrumental', synced: false, source: 'lrclib', lines: [] }
   }
 
-  // YouTube-Untertitel zum gefundenen Musikvideo (echtes Audio-Timing).
-  try {
-    const captionLines = await fetchYouTubeCaptionLyrics(query)
-    if (captionLines && captionLines.length > 0) {
-      return { status: 'found', synced: true, source: 'youtube', lines: captionLines }
-    }
-  } catch (err) {
-    console.warn('[partyfy] YouTube captions lookup failed:', err instanceof Error ? err.message : err)
+  if (captionLines && captionLines.length > 0) {
+    return { status: 'found', synced: true, source: 'youtube', lines: captionLines }
   }
 
   if (typeof lrclibMatch?.plainLyrics === 'string' && lrclibMatch.plainLyrics.trim()) {

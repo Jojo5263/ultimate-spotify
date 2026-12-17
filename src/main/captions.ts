@@ -104,7 +104,7 @@ type PlayerResponse = {
 
 async function fetchJson(url: string, init?: RequestInit): Promise<unknown> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 12000)
+  const timer = setTimeout(() => controller.abort(), 6000)
   try {
     const res = await fetch(url, { ...init, signal: controller.signal })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)

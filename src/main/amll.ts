@@ -12,7 +12,7 @@ const USER_AGENT = 'UltimateSpotify/1.0 (local TV display client)'
 
 async function fetchJson(url: string): Promise<unknown> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 9000)
+  const timer = setTimeout(() => controller.abort(), 5000)
   try {
     const res = await fetch(url, {
       signal: controller.signal,

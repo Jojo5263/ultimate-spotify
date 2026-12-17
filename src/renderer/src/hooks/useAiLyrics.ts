@@ -48,6 +48,7 @@ export function useAiLyrics({
   const [state, setState] = useState<AiState>({ phase: 'idle' })
   const [keyOk, setKeyOk] = useState(false)
   const startedForRef = useRef('')
+  const hasResultRef = useRef(false)
 
   const trackKey = track ? track.uri || `${track.name}|${track.artists.join(',')}` : ''
 
@@ -78,6 +79,7 @@ export function useAiLyrics({
         phase: 'transcribing',
         result: { source: event.source, lines: event.lines }
       })
+      if (event.lines.length > 0) hasResultRef.current = true
     })
     return off
   }, [track])
@@ -87,6 +89,7 @@ export function useAiLyrics({
   useEffect(() => {
     if (prevTrackKeyRef.current !== trackKey) {
       prevTrackKeyRef.current = trackKey
+      hasResultRef.current = false
       setState({ phase: 'idle' })
     }
   }, [trackKey])
@@ -123,6 +126,15 @@ export function useAiLyrics({
     let cancelled = false
     const query = toQuery(track)
 
+    // Harte Deadline: Nach 60 s ohne jegliches Ergebnis aufgeben und den
+    // normalen (Nicht-Gefunden-)Zustand zeigen statt ewig zu laden.
+    const deadline = window.setTimeout(() => {
+      if (!cancelled && !hasResultRef.current) {
+        void window.partyfy.stopAiTranscription()
+        setState({ phase: 'idle' })
+      }
+    }, 60000)
+
     const run = async (): Promise<void> => {
       if (lyrics.status === 'found' && !lyrics.synced) {
         // Plain-Text: echte Zeilen auf dem Audio timen.
@@ -150,6 +162,7 @@ export function useAiLyrics({
     void run()
     return () => {
       cancelled = true
+      window.clearTimeout(deadline)
       void window.partyfy.stopAiTranscription()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -160,6 +173,7 @@ export function useAiLyrics({
     if (!karaokeOpen) {
       void window.partyfy.stopAiTranscription()
       startedForRef.current = ''
+      hasResultRef.current = false
       setState({ phase: 'idle' })
     }
   }, [karaokeOpen])

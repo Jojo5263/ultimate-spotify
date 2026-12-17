@@ -16,7 +16,9 @@ const execFileAsync = promisify(execFile)
 const SAMPLE_RATE = 16000
 const BYTES_PER_SEC = SAMPLE_RATE * 2 // 16-bit mono
 const CHUNK_SEC = 45
+const FIRST_CHUNK_SEC = 20
 const CHUNK_BYTES = CHUNK_SEC * BYTES_PER_SEC
+const FIRST_CHUNK_BYTES = FIRST_CHUNK_SEC * BYTES_PER_SEC
 const MIN_PARTIAL_SEC = 5
 
 export type AiLinesPush = {
@@ -103,11 +105,14 @@ export async function startTranscription(opts: {
   }
 
   const drain = async (): Promise<void> => {
-    while (!stopped && buffer.length >= CHUNK_BYTES) {
-      const pcm = buffer.subarray(0, CHUNK_BYTES)
-      buffer = buffer.subarray(CHUNK_BYTES)
+    // Erster Chunk kürzer (20 s), damit erste Zeilen schneller erscheinen.
+    while (!stopped) {
+      const limit = chunkStartSec === 0 ? FIRST_CHUNK_BYTES : CHUNK_BYTES
+      if (buffer.length < limit) break
+      const pcm = buffer.subarray(0, limit)
+      buffer = buffer.subarray(limit)
       const startSec = chunkStartSec
-      chunkStartSec += CHUNK_SEC
+      chunkStartSec += limit / BYTES_PER_SEC
       await sendChunk(Buffer.from(pcm), startSec)
     }
   }
