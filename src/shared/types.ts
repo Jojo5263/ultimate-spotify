@@ -67,7 +67,11 @@ export type Settings = {
   autoFadeEnabled?: boolean
   /** Fade-Dauer in Sekunden (Ausblenden am Trackende). */
   autoFadeSec?: number
+  /** 'soft' = sanftes Aus-/Einblenden; 'dj' = langes Outro + harter Cut-in. */
+  autoFadeMode?: AutoFadeMode
 }
+
+export type AutoFadeMode = 'soft' | 'dj'
 
 export type DisplayInfo = {
   id: number

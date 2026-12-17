@@ -297,17 +297,47 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             </span>
           </label>
 
-          <label className="sp-checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.autoFadeEnabled ?? true}
-              onChange={(e) => update('autoFadeEnabled', e.target.checked)}
-            />
-            <span>
-              <b>Fade zwischen Songs</b>
-              <span className="sp-field-hint">Letzte Sekunden eines Songs weich ausblenden, nächsten Song sanft einblenden.</span>
-            </span>
-          </label>
+          <div className="sp-field">
+            <label>Fade zwischen Songs</label>
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Fade-Modus">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!(draft.autoFadeEnabled ?? true)}
+                className={!(draft.autoFadeEnabled ?? true) ? 'is-active' : ''}
+                onClick={() => update('autoFadeEnabled', false)}
+              >
+                Aus
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={(draft.autoFadeEnabled ?? true) && (draft.autoFadeMode ?? 'soft') === 'soft'}
+                className={(draft.autoFadeEnabled ?? true) && (draft.autoFadeMode ?? 'soft') === 'soft' ? 'is-active' : ''}
+                onClick={() => {
+                  update('autoFadeEnabled', true)
+                  update('autoFadeMode', 'soft')
+                }}
+              >
+                Sanft
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={(draft.autoFadeEnabled ?? true) && draft.autoFadeMode === 'dj'}
+                className={(draft.autoFadeEnabled ?? true) && draft.autoFadeMode === 'dj' ? 'is-active' : ''}
+                onClick={() => {
+                  update('autoFadeEnabled', true)
+                  update('autoFadeMode', 'dj')
+                }}
+              >
+                DJ-Blend
+              </button>
+            </div>
+            <div className="sp-field-hint">
+              Sanft: weich aus- und einblenden. DJ-Blend: Outro bleibt lange präsent, harter Cut in den nächsten Song.
+            </div>
+          </div>
 
           <div className="sp-field">
             <label htmlFor="autoFadeSec">Fade-Dauer · {draft.autoFadeSec ?? 4} s</label>

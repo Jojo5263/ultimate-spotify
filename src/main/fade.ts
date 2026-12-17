@@ -31,11 +31,25 @@ export function fadeFraction(progress: number, direction: 'out' | 'in'): number 
   return direction === 'out' ? 1 - s : s
 }
 
+/**
+ * DJ-Fade-out-Kurve: Pegel bleibt lange fast oben (Outro bleibt präsent)
+ * und fällt erst im letzten Viertel steil ab – wie ein DJ, der den Track
+ * herauszieht statt weich auszublenden. Pure Funktion (testbar).
+ */
+export function djOutFraction(progress: number): number {
+  const p = Math.max(0, Math.min(1, progress))
+  if (p < 0.75) return 1 - 0.25 * smoothstep(p / 0.75)
+  return 0.75 * (1 - smoothstep((p - 0.75) / 0.25))
+}
+
+export type FadeMode = 'soft' | 'dj'
+
 type Phase = 'idle' | 'fading-out' | 'fading-in'
 
 export class FadeService {
   private enabled = false
   private fadeMs = 4000
+  private mode: FadeMode = 'soft'
   private timer: NodeJS.Timeout | null = null
   private busy = false
 
@@ -65,11 +79,17 @@ export class FadeService {
     this.sendSkipNext = deps.sendSkipNext
   }
 
-  configure(enabled: boolean, fadeSec: number): void {
+  configure(enabled: boolean, fadeSec: number, mode: FadeMode = 'soft'): void {
     this.enabled = enabled
     this.fadeMs = Math.max(1000, Math.min(8000, Math.round(fadeSec * 1000)))
+    this.mode = mode
     if (enabled) this.startLoop()
     else this.stopLoop()
+  }
+
+  /** Effektive Ausblend-Dauer: DJ-Modus blendet doppelt so lang aus (max. 12 s). */
+  private outWindowMs(): number {
+    return this.mode === 'dj' ? Math.min(12000, this.fadeMs * 2) : this.fadeMs
   }
 
   startLoop(): void {
@@ -210,8 +230,9 @@ export class FadeService {
   private async tryStart(state: BridgeState, pos: number, duration: number, uri: string): Promise<void> {
     const pb = state.playback
     if (!pb || pb.status !== 'playing' || !uri || duration <= 0) return
-    if (duration < this.fadeMs * 3) return
-    if (pos < duration - this.fadeMs) return
+    const outMs = this.outWindowMs()
+    if (duration < outMs * 2 + 4000) return
+    if (pos < duration - outMs) return
     const hasNext =
       (state.queue?.upcoming.length ?? 0) > 0 || pb.repeat === 'context' || pb.repeat === 'track'
     if (!hasNext) return
@@ -246,8 +267,9 @@ export class FadeService {
       return
     }
 
-    const fadeStart = duration - this.fadeMs
-    const progress = Math.max(0, Math.min(1, (pos - fadeStart) / this.fadeMs))
+    const outMs = this.outWindowMs()
+    const fadeStart = duration - outMs
+    const progress = Math.max(0, Math.min(1, (pos - fadeStart) / outMs))
 
     if (progress >= 1 && !this.firedNext) {
       this.firedNext = true
@@ -265,7 +287,8 @@ export class FadeService {
       this.sendSkipNext()
     }
 
-    await this.applyVolume(this.baseFraction * fadeFraction(progress, 'out'))
+    const fraction = this.mode === 'dj' ? djOutFraction(progress) : fadeFraction(progress, 'out')
+    await this.applyVolume(this.baseFraction * fraction)
   }
 
   private async stepFadeIn(state: BridgeState, uri: string): Promise<void> {
@@ -275,7 +298,8 @@ export class FadeService {
       this.fadeTrackUri = uri
       this.fadeInStartAt = performance.now()
     }
-    const fadeInMs = Math.max(1000, Math.round(this.fadeMs * 0.6))
+    // DJ-Modus: harter Cut-in (0,4 s); Soft-Modus: sanftes Einblenden.
+    const fadeInMs = this.mode === 'dj' ? 400 : Math.max(1000, Math.round(this.fadeMs * 0.6))
     const progress = Math.max(0, Math.min(1, (performance.now() - this.fadeInStartAt) / fadeInMs))
     await this.applyVolume(this.baseFraction * fadeFraction(progress, 'in'))
     if (progress >= 1) {

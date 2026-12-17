@@ -25,7 +25,8 @@ const DEFAULT_SETTINGS: Settings = {
   visualizerEnabled: true,
   mainLyricsEnabled: true,
   autoFadeEnabled: true,
-  autoFadeSec: 4
+  autoFadeSec: 4,
+  autoFadeMode: 'soft'
 }
 
 const argv = process.argv.slice(1)
@@ -259,8 +260,12 @@ function registerIpc(): void {
       if (next.visualizerEnabled) void visualizer?.start()
       else visualizer?.stop()
     }
-    if (next.autoFadeEnabled !== previous.autoFadeEnabled || next.autoFadeSec !== previous.autoFadeSec) {
-      fade?.configure(next.autoFadeEnabled !== false, next.autoFadeSec ?? 4)
+    if (
+      next.autoFadeEnabled !== previous.autoFadeEnabled ||
+      next.autoFadeSec !== previous.autoFadeSec ||
+      next.autoFadeMode !== previous.autoFadeMode
+    ) {
+      fade?.configure(next.autoFadeEnabled !== false, next.autoFadeSec ?? 4, next.autoFadeMode ?? 'soft')
     }
     broadcast('settings:changed', next)
     return next
@@ -384,7 +389,11 @@ if (!gotLock) {
       sendNext: () => bridge?.next(),
       sendSkipNext: () => bridge?.skipNext()
     })
-    fade.configure(effectiveSettings().autoFadeEnabled !== false, effectiveSettings().autoFadeSec ?? 4)
+    fade.configure(
+      effectiveSettings().autoFadeEnabled !== false,
+      effectiveSettings().autoFadeSec ?? 4,
+      effectiveSettings().autoFadeMode ?? 'soft'
+    )
 
     try {
       wakeLockId = powerSaveBlocker.start('prevent-display-sleep')
