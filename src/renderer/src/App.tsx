@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import type { BridgeState, HubStatus, VoteInfo, PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
+import type { BridgeState, HubStatus, PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
 import { usePartyfy } from './hooks/usePartyfy'
 import { useDemoState } from './hooks/useDemoState'
 import { useCoverPalette } from './hooks/useCoverPalette'
@@ -59,15 +59,6 @@ export default function App(): React.JSX.Element {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })
   }, [])
 
-  const [voteInfo, setVoteInfo] = useState<VoteInfo | null>(null)
-  useEffect(() => {
-    void window.partyfy
-      .getVoteInfo()
-      .then((info) => setVoteInfo(info))
-      .catch(() => undefined)
-    return window.partyfy.onVoteChanged((info) => setVoteInfo(info))
-  }, [])
-  const voteUrl = voteInfo?.running ? voteInfo.url : null
 
   const refreshHub = useCallback(async () => {
     try {
@@ -190,7 +181,7 @@ export default function App(): React.JSX.Element {
     pausedArtist = pausedTrack?.artists.join(', ') ?? ''
     shellPlayback = isPausedPreview ? pausedPreview : null
     content = (
-      <IdleJam voteUrl={voteUrl}
+      <IdleJam
         queue={queue}
         settings={shellSettings}
         deviceName={deviceName}
@@ -241,7 +232,7 @@ export default function App(): React.JSX.Element {
       screenKey = 'idle'
       shellPlayback = paused ? playback : null
       content = (
-        <IdleJam voteUrl={voteUrl}
+        <IdleJam
           queue={queue}
           settings={settings}
           deviceName={deviceName}
@@ -289,7 +280,7 @@ export default function App(): React.JSX.Element {
       pausedTrack = paused ? track : null
       pausedArtist = pausedTrack?.artists.join(', ') ?? ''
       content = (
-        <IdleJam voteUrl={voteUrl}
+        <IdleJam
           queue={queue}
           settings={settings}
           deviceName={deviceName}
@@ -310,7 +301,7 @@ export default function App(): React.JSX.Element {
         settings={shellSettings}
         deviceName={deviceName}
         isPlaying={shellPlayback?.status === 'playing'}
-        voteUrl={voteUrl}
+       
        
       >
         <AnimatePresence mode="wait" initial={false}>

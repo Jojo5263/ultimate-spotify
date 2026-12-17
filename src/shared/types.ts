@@ -67,22 +67,12 @@ export type Settings = {
   autoFadeEnabled?: boolean
   /** Fade-Dauer in Sekunden (Ausblenden am Trackende). */
   autoFadeSec?: number
-  /** Vote-Skip-Webseite für Gäste (QR-Code) aktiv/aus. */
-  voteSkipEnabled?: boolean
-  /** Stimmenzahl, ab der ein Song übersprungen wird. */
-  voteSkipVotes?: number
   /** 'soft' = sanftes Aus-/Einblenden; 'dj' = langes Outro + harter Cut-in. */
   autoFadeMode?: AutoFadeMode
 }
 
 export type AutoFadeMode = 'soft' | 'dj'
 
-export type VoteInfo = {
-  running: boolean
-  url: string | null
-  votes: number
-  needed: number
-}
 
 export type DisplayInfo = {
   id: number
@@ -176,7 +166,5 @@ export type PartyfyApi = {
   hubSetDefault: (on: boolean) => Promise<HubStatus>
   onHubChanged: (cb: (status: HubStatus) => void) => () => void
   onVisualizerLevels: (cb: (levels: number[]) => void) => () => void
-  getVoteInfo: () => Promise<VoteInfo>
-  onVoteChanged: (cb: (info: VoteInfo) => void) => () => void
   quit: () => void
 }

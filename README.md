@@ -156,3 +156,21 @@ Roadmap: Phase 2 Bluetooth-Pairing-Verwaltung + Latenz-Kalibrierhilfen,
 Phase 4 optional zusätzliche Eingänge (AUX/USB/BT-Quelle) und verteilte
 Ausgänge über mehrere Rechner (Netzwerk-Audio).
 
+
+## Plug-and-Play (z. B. PC beim Kumpel)
+
+Ziel: PC hinstellen, Strom + HDMI anschließen, einschalten – fertig.
+
+Einmalig auf dem Ziel-PC (Linux mit PipeWire):
+
+```bash
+git clone https://github.com/Jojo5263/ultimate-spotify.git
+cd ultimate-spotify
+npm install && npm run build
+bash scripts/install-autostart.sh
+```
+
+Voraussetzung: Soloist ist installiert und einmalig in Spotify eingeloggt
+(der Dienst startet danach ebenfalls automatisch). Nach dem ersten Start
+Jam-Link und ggf. API-Keys einmalig unter `F1` setzen – sie werden lokal
+auf dem PC gespeichert und sind ab dann bei jedem Boot automatisch aktiv.

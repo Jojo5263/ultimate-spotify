@@ -10,14 +10,12 @@ type Props = {
   queue: { previous: QueueEntry[]; upcoming: QueueEntry[] }
   settings: Settings
   deviceName: string
-  voteUrl?: string | null
   pausedTrack?: TrackInfo | null
   pausedArtist?: string
 }
 
-export function IdleJam({ queue, settings, deviceName, voteUrl, pausedTrack, pausedArtist }: Props): React.JSX.Element {
+export function IdleJam({ queue, settings, deviceName, pausedTrack, pausedArtist }: Props): React.JSX.Element {
   const jamUrl = settings.jamUrl.trim()
-  const qrUrl = voteUrl ?? jamUrl
   const upcomingMode = queue.upcoming.length > 0
   const entries = (upcomingMode ? queue.upcoming : queue.previous).slice(0, 5)
 
@@ -58,12 +56,10 @@ export function IdleJam({ queue, settings, deviceName, voteUrl, pausedTrack, pau
           </div>
 
           <div className="sp-idle-qr-wrap">
-            {qrUrl ? (
+            {jamUrl ? (
               <div className="sp-idle-qr-card">
-                <QrPanel url={qrUrl} size={640} className="sp-qr-img sp-qr-img--big" />
-                <div className="sp-idle-qr-caption">
-                  {voteUrl ? 'Scannen & mitspielen + Song voten' : 'Scannen & mitspielen'}
-                </div>
+                <QrPanel url={jamUrl} size={640} className="sp-qr-img sp-qr-img--big" />
+                <div className="sp-idle-qr-caption">Scannen &amp; mitspielen</div>
               </div>
             ) : (
               <div className="sp-idle-qr-card sp-idle-qr-card--empty">

@@ -9,7 +9,6 @@ const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
 import { FadeService } from './fade'
-import { VoteServer } from './voteServer'
 import { VisualizerService } from './visualizer'
 import { getLyrics } from './lyrics'
 import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, WindowMode } from '../shared/types'
@@ -28,8 +27,6 @@ const DEFAULT_SETTINGS: Settings = {
   autoFadeEnabled: true,
   autoFadeSec: 4,
   autoFadeMode: 'soft',
-  voteSkipEnabled: true,
-  voteSkipVotes: 3
 }
 
 const argv = process.argv.slice(1)
@@ -55,7 +52,6 @@ let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
 let visualizer: VisualizerService | null = null
 let fade: FadeService | null = null
-let voteServer: VoteServer | null = null
 let wakeLockId: number | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
@@ -260,14 +256,6 @@ function registerIpc(): void {
     if (next.soloistUrl !== previous.soloistUrl) {
       bridge?.setUrl(next.soloistUrl)
     }
-    if (next.voteSkipEnabled !== previous.voteSkipEnabled) {
-      if (next.voteSkipEnabled) void voteServer?.start()
-      else voteServer?.stop()
-      if (voteServer) broadcast('vote:changed', voteServer.getInfo())
-    }
-    if (next.voteSkipVotes !== previous.voteSkipVotes) {
-      voteServer?.setNeeded(next.voteSkipVotes ?? 3)
-    }
     if (next.visualizerEnabled !== previous.visualizerEnabled) {
       if (next.visualizerEnabled) void visualizer?.start()
       else visualizer?.stop()
@@ -343,9 +331,6 @@ function registerIpc(): void {
     return broadcastHubStatus()
   })
 
-  ipcMain.handle('vote:get-info', () =>
-    voteServer?.getInfo() ?? { running: false, url: null, votes: 0, needed: effectiveSettings().voteSkipVotes ?? 3 }
-  )
 
   ipcMain.handle('window:set-mode', (_event, mode: WindowMode): void => {
     if (!mainWindow) return
@@ -395,19 +380,6 @@ if (!gotLock) {
     bridge.on('state', (state: BridgeState) => broadcast('state:update', state))
     bridge.start()
 
-    voteServer = new VoteServer({
-      getState: () => bridge?.state ?? null,
-      getJamUrl: () => effectiveSettings().jamUrl.trim(),
-      onSkip: () => bridge?.next(),
-      onChanged: () => {
-        if (voteServer) broadcast('vote:changed', voteServer.getInfo())
-      }
-    })
-    voteServer.setNeeded(effectiveSettings().voteSkipVotes ?? 3)
-    bridge.on('state', (state: BridgeState) => voteServer?.onBridgeState(state))
-    if (effectiveSettings().voteSkipEnabled !== false) {
-      void voteServer.start().catch((err) => console.error('[partyfy] vote server failed', err))
-    }
 
     visualizer = new VisualizerService((levels) => broadcast('visualizer:levels', levels))
     if (effectiveSettings().visualizerEnabled !== false) {
@@ -457,6 +429,5 @@ if (!gotLock) {
     bridge?.stop()
     visualizer?.stop()
     fade?.shutdown()
-    voteServer?.stop()
   })
 }
