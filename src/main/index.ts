@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
 import { getLyrics } from './lyrics'
-import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, WindowMode } from '../shared/types'
+import { configureVideo, hasYouTubeApiKey, searchVideo, setYouTubeApiKey } from './video'
+import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, VideoQuery, WindowMode } from '../shared/types'
 
 const DEFAULT_SETTINGS: Settings = {
   soloistUrl: 'ws://127.0.0.1:9090',
@@ -14,7 +15,8 @@ const DEFAULT_SETTINGS: Settings = {
   displayId: null,
   blur: 48,
   lyricOffsetMs: 0,
-  karaokeMode: 'precise'
+  karaokeMode: 'precise',
+  videoEnabled: true
 }
 
 const argv = process.argv.slice(1)
@@ -250,6 +252,13 @@ function registerIpc(): void {
 
   ipcMain.handle('lyrics:get', (_event, query: LyricsQuery) => getLyrics(query))
 
+  ipcMain.handle('video:get', (_event, query: VideoQuery) => searchVideo(query))
+  ipcMain.handle('video:key-status', () => ({ configured: hasYouTubeApiKey() }))
+  ipcMain.handle('video:set-key', (_event, key: string) => {
+    setYouTubeApiKey(key)
+    return { configured: hasYouTubeApiKey() }
+  })
+
   const requireHub = (): HubController => {
     if (!hub) throw new Error('Audio hub not initialized')
     return hub
@@ -316,6 +325,7 @@ if (!gotLock) {
       configPath: join(app.getPath('userData'), 'hub.config.json'),
       statePath: join(app.getPath('userData'), '.hub-state.json')
     })
+    configureVideo(app.getPath('userData'))
     registerIpc()
 
     const resolved = resolveTargetDisplay()

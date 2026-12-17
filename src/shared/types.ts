@@ -59,6 +59,25 @@ export type Settings = {
   lyricOffsetMs?: number
   /** 'precise' = Füllung folgt exakt der Position; 'line' = nur aktuelle Zeile markieren. */
   karaokeMode?: KaraokeMode
+  /** Musikvideo als stummer Hintergrund im Now-Playing-Screen anzeigen. */
+  videoEnabled?: boolean
+}
+
+export type VideoKind = 'official' | 'topic' | 'lyric' | 'other'
+
+export type VideoInfo = {
+  videoId: string
+  title: string
+  channel: string
+  kind: VideoKind
+  durationMs: number
+}
+
+export type VideoQuery = {
+  uri?: string
+  trackName: string
+  artists: string[]
+  durationMs?: number
 }
 
 export type DisplayInfo = {
@@ -142,6 +161,9 @@ export type PartyfyApi = {
   setWindowMode: (mode: WindowMode) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
   getLyrics: (query: LyricsQuery) => Promise<LyricsResult>
+  getVideo: (query: VideoQuery) => Promise<VideoInfo | null>
+  getVideoKeyStatus: () => Promise<{ configured: boolean }>
+  setVideoKey: (key: string) => Promise<{ configured: boolean }>
   getHubStatus: () => Promise<HubStatus>
   hubStart: () => Promise<HubStatus>
   hubStop: () => Promise<HubStatus>

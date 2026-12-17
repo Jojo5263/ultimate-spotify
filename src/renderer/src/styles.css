@@ -485,6 +485,26 @@ kbd {
   transition: background 0.6s ease;
 }
 
+/* Stummes Musikvideo als Hero-Hintergrund (cover-zoom zugeschnitten) */
+.sp-now-bg--video {
+  overflow: hidden;
+  background: #000;
+}
+
+.sp-now-video {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 177.78vh;
+  height: 100vh;
+  min-width: 100%;
+  min-height: 56.25vw;
+  transform: translate(-50%, -50%);
+  border: 0;
+  filter: brightness(0.5) saturate(1.15);
+  pointer-events: none;
+}
+
 .sp-hero {
   position: relative;
   z-index: 2;

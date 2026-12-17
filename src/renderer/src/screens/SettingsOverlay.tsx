@@ -12,6 +12,8 @@ export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element
   const [draft, setDraft] = useState<Settings>(settings)
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
   const [saving, setSaving] = useState(false)
+  const [keyDraft, setKeyDraft] = useState('')
+  const [keyConfigured, setKeyConfigured] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -19,6 +21,12 @@ export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element
       .getDisplays()
       .then((list) => {
         if (alive) setDisplays(list)
+      })
+      .catch(() => undefined)
+    void window.partyfy
+      .getVideoKeyStatus()
+      .then((status) => {
+        if (alive) setKeyConfigured(status.configured)
       })
       .catch(() => undefined)
     return () => {
@@ -34,6 +42,9 @@ export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element
     if (saving) return
     setSaving(true)
     try {
+      if (keyDraft.trim()) {
+        await window.partyfy.setVideoKey(keyDraft.trim())
+      }
       const next = await window.partyfy.setSettings({
         ...draft,
         soloistUrl: draft.soloistUrl.trim() || 'ws://127.0.0.1:9090',
@@ -199,6 +210,35 @@ export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element
               aktuelle Zeile komplett markiert.
             </div>
           </div>
+
+          <div className="sp-field">
+            <label htmlFor="youtubeKey">YouTube API-Key{keyConfigured ? ' · hinterlegt' : ''}</label>
+            <input
+              id="youtubeKey"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={keyConfigured ? '•••••••• (neu eingeben zum Ersetzen)' : 'Key eingeben (optional)'}
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+            />
+            <div className="sp-field-hint">
+              Für Musikvideos pro Song (YouTube Data API v3, kostenloser Google-Key). Wird nur lokal gespeichert,
+              nie im Repo.
+            </div>
+          </div>
+
+          <label className="sp-checkbox-row">
+            <input
+              type="checkbox"
+              checked={draft.videoEnabled ?? true}
+              onChange={(e) => update('videoEnabled', e.target.checked)}
+            />
+            <span>
+              <b>Musikvideos anzeigen</b>
+              <span className="sp-field-hint">Stummes Video als Hintergrund im Now-Playing-Bildschirm (ohne Key deaktiviert).</span>
+            </span>
+          </label>
 
           <label className="sp-checkbox-row">
             <input type="checkbox" checked={draft.demo} onChange={(e) => update('demo', e.target.checked)} />

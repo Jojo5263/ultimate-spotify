@@ -2,19 +2,38 @@ import { AnimatePresence, motion } from 'framer-motion'
 import type { QueueEntry, TrackInfo } from '@shared/types'
 import { MainTopbar, initials } from '../components/SpotifyShell'
 import { IconMic } from '../components/Icons'
+import { useVideo } from '../hooks/useVideo'
 
 type Props = {
   track: TrackInfo
   contextName?: string
   queue: { previous: QueueEntry[]; upcoming: QueueEntry[] }
   deviceName: string
+  videoEnabled: boolean
   onKaraoke: () => void
 }
 
-export function NowPlaying({ track, contextName, deviceName, onKaraoke }: Props): React.JSX.Element {
+export function NowPlaying({ track, contextName, deviceName, videoEnabled, onKaraoke }: Props): React.JSX.Element {
+  const { video, failed, markFailed } = useVideo(track, videoEnabled)
+  const showVideo = video !== null && !failed
+
   return (
     <div className="sp-now">
-      <div className="sp-now-bg" aria-hidden />
+      {showVideo && video ? (
+        <div className="sp-now-bg sp-now-bg--video" aria-hidden>
+          <iframe
+            key={video.videoId}
+            className="sp-now-video"
+            src={`https://www.youtube-nocookie.com/embed/${video.videoId}?autoplay=1&mute=1&controls=0&loop=1&playlist=${video.videoId}&rel=0&playsinline=1`}
+            title={video.title}
+            allow="autoplay; encrypted-media; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
+            onError={markFailed}
+          />
+        </div>
+      ) : (
+        <div className="sp-now-bg" aria-hidden />
+      )}
       <MainTopbar deviceName={deviceName} />
 
       <section className="sp-hero">
@@ -67,6 +86,18 @@ export function NowPlaying({ track, contextName, deviceName, onKaraoke }: Props)
                   <span>Karaoke</span>
                   <kbd>K</kbd>
                 </button>
+                {showVideo && video ? (
+                  <span className="sp-chip sp-chip--green">
+                    <span className="sp-chip-dot" />
+                    {video.kind === 'official'
+                      ? 'Musikvideo'
+                      : video.kind === 'topic'
+                        ? 'Topic-Video'
+                        : video.kind === 'lyric'
+                          ? 'Lyric Video'
+                          : 'Video'}
+                  </span>
+                ) : null}
                 <span className="sp-chip sp-chip--green">
                   <span className="sp-chip-dot" />
                   Spotify Jam

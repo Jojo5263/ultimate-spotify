@@ -8,6 +8,8 @@ import type {
   PartyfyApi,
   RuntimeFlags,
   Settings,
+  VideoInfo,
+  VideoQuery,
   WindowMode
 } from '../shared/types'
 
@@ -30,6 +32,9 @@ const api: PartyfyApi = {
   setWindowMode: (mode: WindowMode) => ipcRenderer.invoke('window:set-mode', mode) as Promise<void>,
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen') as Promise<boolean>,
   getLyrics: (query: LyricsQuery) => ipcRenderer.invoke('lyrics:get', query) as Promise<LyricsResult>,
+  getVideo: (query: VideoQuery) => ipcRenderer.invoke('video:get', query) as Promise<VideoInfo | null>,
+  getVideoKeyStatus: () => ipcRenderer.invoke('video:key-status') as Promise<{ configured: boolean }>,
+  setVideoKey: (key: string) => ipcRenderer.invoke('video:set-key', key) as Promise<{ configured: boolean }>,
   getHubStatus: () => ipcRenderer.invoke('hub:status') as Promise<HubStatus>,
   hubStart: () => ipcRenderer.invoke('hub:start') as Promise<HubStatus>,
   hubStop: () => ipcRenderer.invoke('hub:stop') as Promise<HubStatus>,

@@ -223,7 +223,7 @@ export default function App(): React.JSX.Element {
           queue={queue}
           deviceName={deviceName}
          
-          onKaraoke={() => setKaraokeOpen(true)}
+          videoEnabled={settings.videoEnabled ?? true} onKaraoke={() => setKaraokeOpen(true)}
         />
       )
     } else {
@@ -269,7 +269,7 @@ export default function App(): React.JSX.Element {
           queue={queue}
           deviceName={deviceName}
          
-          onKaraoke={() => setKaraokeOpen(true)}
+          videoEnabled={settings.videoEnabled ?? true} onKaraoke={() => setKaraokeOpen(true)}
         />
       )
     } else {
