@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import type { KaraokeMode, LyricLine, LyricsResult, PlaybackSnapshot, TrackInfo } from '@shared/types'
 import { fmtTime, positionFromAnchor, usePlaybackAnchor, type PlaybackAnchor } from '../hooks/usePosition'
+import { findLineIndices, withLineEnds, type TimedLine } from '../hooks/lyricLines'
 import { IconClose, IconMic, IconMusic, IconRefresh } from './Icons'
 import { TrackArt } from './SpotifyShell'
 
@@ -38,22 +39,6 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
-function findActiveIndex(lines: Array<LyricLine & { timeMs: number }>, position: number): number {
-  let low = 0
-  let high = lines.length - 1
-  let answer = -1
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2)
-    if (lines[mid].timeMs <= position) {
-      answer = mid
-      low = mid + 1
-    } else {
-      high = mid - 1
-    }
-  }
-  return answer
-}
-
 function fmtOffset(ms: number): string {
   if (ms === 0) return '0.00s'
   const sign = ms > 0 ? '+' : '−'
@@ -70,72 +55,6 @@ const OFFSET_LIMIT_MS = 15000
 
 function clampOffset(ms: number): number {
   return Math.max(-OFFSET_LIMIT_MS, Math.min(OFFSET_LIMIT_MS, Math.round(ms)))
-}
-
-/* ------------------------------------------------------------------ */
-/* Zeilenende schätzen                                                 */
-/* LRC kennt nur Startzeiten. Spotify/Musixmatch führen echte         */
-/* Endzeiten mit; bei LRCLIB schätzen wir das gesungene Ende:         */
-/* Wort-Zeiten, falls vorhanden, sonst Textlänge × Tempo der          */
-/* Nachbarzeilen (lyricflow-Ansatz), gedeckelt auf den nächsten       */
-/* Zeilenstart. Danach gilt die Zeit als Pause ohne aktive Zeile.     */
-/* ------------------------------------------------------------------ */
-
-type TimedLine = LyricLine & { timeMs: number; endMs: number }
-
-function clampNum(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value))
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b)
-  const mid = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
-}
-
-function withLineEnds(
-  lines: Array<LyricLine & { timeMs: number }>,
-  durationMs: number
-): TimedLine[] {
-  // Gesangs-Tempo (ms pro Zeichen) aus Zeilen mit normalem Abstand ableiten.
-  const paces: number[] = []
-  lines.forEach((line, i) => {
-    const next = lines[i + 1]
-    if (!next || !line.text) return
-    const gap = next.timeMs - line.timeMs
-    if (gap > 0 && gap <= 12000) paces.push(gap / Math.max(1, line.text.length))
-  })
-  const paceMsPerChar = paces.length > 0 ? clampNum(median(paces), 45, 220) : 85
-
-  return lines.map((line, i) => {
-    const next = lines[i + 1]
-    const ceiling = next ? next.timeMs : durationMs > line.timeMs ? durationMs : line.timeMs + 8000
-    if (!line.text) return { ...line, endMs: line.timeMs }
-
-    let estimatedEnd: number
-    if (line.words && line.words.length > 0) {
-      const first = line.words[0].timeMs
-      const last = line.words[line.words.length - 1].timeMs
-      const avgStep = line.words.length > 1 ? (last - first) / (line.words.length - 1) : 450
-      estimatedEnd = last + clampNum(avgStep, 300, 1500)
-    } else {
-      estimatedEnd = line.timeMs + clampNum(line.text.length * paceMsPerChar, 1200, 10000)
-    }
-    return { ...line, endMs: Math.min(ceiling, Math.max(line.timeMs + 300, estimatedEnd)) }
-  })
-}
-
-/** Index der zuletzt gestarteten Zeile und der gerade gesungenen Zeile (-1 = Pause). */
-function findLineIndices(
-  lines: TimedLine[],
-  position: number
-): { currentIndex: number; highlightIndex: number } {
-  const currentIndex = findActiveIndex(lines, position)
-  const highlightIndex =
-    currentIndex >= 0 && lines[currentIndex].text && position < lines[currentIndex].endMs
-      ? currentIndex
-      : -1
-  return { currentIndex, highlightIndex }
 }
 
 /* ------------------------------------------------------------------ */

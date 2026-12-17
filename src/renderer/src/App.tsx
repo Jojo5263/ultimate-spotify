@@ -53,7 +53,7 @@ export default function App(): React.JSX.Element {
 
   const paletteSeed = track ? track.uri || track.name : 'partyfy-idle'
   const palette = useCoverPalette(track?.cover, paletteSeed)
-  const lyricsState = useLyrics(track, karaokeOpen && Boolean(track), demoActive)
+  const lyricsState = useLyrics(track, (karaokeOpen || (settings?.mainLyricsEnabled ?? true)) && Boolean(track), demoActive)
 
   const handleLyricOffsetChange = useCallback((ms: number) => {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })
@@ -223,7 +223,7 @@ export default function App(): React.JSX.Element {
           queue={queue}
           deviceName={deviceName}
          
-          onKaraoke={() => setKaraokeOpen(true)}
+          playback={playback} lyrics={lyricsState.lyrics} mainLyricsEnabled={settings.mainLyricsEnabled ?? true} lyricOffsetMs={settings.lyricOffsetMs ?? 0} mode={settings.karaokeMode ?? 'precise'} onKaraoke={() => setKaraokeOpen(true)}
         />
       )
     } else {
@@ -269,7 +269,7 @@ export default function App(): React.JSX.Element {
           queue={queue}
           deviceName={deviceName}
          
-          onKaraoke={() => setKaraokeOpen(true)}
+          playback={playback} lyrics={lyricsState.lyrics} mainLyricsEnabled={settings.mainLyricsEnabled ?? true} lyricOffsetMs={settings.lyricOffsetMs ?? 0} mode={settings.karaokeMode ?? 'precise'} onKaraoke={() => setKaraokeOpen(true)}
         />
       )
     } else {

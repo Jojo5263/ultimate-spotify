@@ -61,6 +61,8 @@ export type Settings = {
   karaokeMode?: KaraokeMode
   /** Audio-Visualizer als Hintergrund im Now-Playing- und Idle-Bildschirm. */
   visualizerEnabled?: boolean
+  /** Aktuelle Lyrics-Zeile direkt im Now-Playing-Hauptbildschirm anzeigen. */
+  mainLyricsEnabled?: boolean
 }
 
 export type DisplayInfo = {

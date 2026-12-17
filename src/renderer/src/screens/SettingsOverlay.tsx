@@ -286,6 +286,18 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
           </label>
 
           <label className="sp-checkbox-row">
+            <input
+              type="checkbox"
+              checked={draft.mainLyricsEnabled ?? true}
+              onChange={(e) => update('mainLyricsEnabled', e.target.checked)}
+            />
+            <span>
+              <b>Lyrics im Hauptbildschirm</b>
+              <span className="sp-field-hint">Aktuelle Zeile direkt im Now-Playing-Bildschirm anzeigen (zusätzlich zum Karaoke-Modus mit K).</span>
+            </span>
+          </label>
+
+          <label className="sp-checkbox-row">
             <input type="checkbox" checked={draft.demo} onChange={(e) => update('demo', e.target.checked)} />
             <span>
               <b>Demo-Modus</b>

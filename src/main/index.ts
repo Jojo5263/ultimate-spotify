@@ -21,7 +21,8 @@ const DEFAULT_SETTINGS: Settings = {
   blur: 48,
   lyricOffsetMs: 0,
   karaokeMode: 'precise',
-  visualizerEnabled: true
+  visualizerEnabled: true,
+  mainLyricsEnabled: true
 }
 
 const argv = process.argv.slice(1)
