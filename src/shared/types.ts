@@ -61,6 +61,8 @@ export type Settings = {
   karaokeMode?: KaraokeMode
   /** Musikvideo als stummer Hintergrund im Now-Playing-Screen anzeigen. */
   videoEnabled?: boolean
+  /** KI-Songtext (Gemini): generieren/transkribieren, wenn kein Text vorhanden ist. */
+  geminiEnabled?: boolean
 }
 
 export type VideoKind = 'official' | 'topic' | 'lyric' | 'other'
@@ -113,7 +115,33 @@ export type LyricLine = {
   words?: LyricWord[]
 }
 
-export type LyricsSource = 'demo' | 'lrclib' | 'lyrics.ovh'
+export type LyricsSource =
+  | 'demo'
+  | 'lrclib'
+  | 'lyrics.ovh'
+  | 'gemini-generated'
+  | 'gemini-transcribed'
+  | 'gemini-timestamped'
+
+export type AiLyricsSource = 'gemini-generated' | 'gemini-transcribed' | 'gemini-timestamped'
+
+export type AiLyricsResult = {
+  source: AiLyricsSource
+  lines: LyricLine[]
+  language?: string
+}
+
+export type AiGenerateResult = {
+  state: 'found' | 'not-found' | 'error'
+  lyrics?: AiLyricsResult
+}
+
+export type AiLinesEvent = {
+  uri: string
+  source: AiLyricsSource
+  lines: LyricLine[]
+  complete: boolean
+}
 
 export type LyricsStatus = 'found' | 'instrumental' | 'not-found' | 'error'
 
@@ -167,6 +195,16 @@ export type PartyfyApi = {
   getSoloistKeyStatus: () => Promise<{ configured: boolean }>
   setSoloistKey: (key: string) => Promise<{ configured: boolean }>
   restartSoloist: () => Promise<{ ok: boolean; error?: string }>
+  getGeminiKeyStatus: () => Promise<{ configured: boolean }>
+  setGeminiKey: (key: string) => Promise<{ configured: boolean }>
+  generateAiLyrics: (query: LyricsQuery) => Promise<AiGenerateResult>
+  startAiTranscription: (payload: {
+    query: LyricsQuery
+    mode: 'transcribe' | 'align'
+    plainLines?: string[]
+  }) => Promise<{ ok: boolean; error?: string }>
+  stopAiTranscription: () => Promise<void>
+  onAiLines: (cb: (event: AiLinesEvent) => void) => () => void
   getHubStatus: () => Promise<HubStatus>
   hubStart: () => Promise<HubStatus>
   hubStop: () => Promise<HubStatus>

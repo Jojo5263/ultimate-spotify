@@ -14,6 +14,7 @@
     "hub": "node hub/cli.js",
     "test:hub": "node --test hub/test/",
     "test:video": "node --test test/",
+    "test:gemini": "node --test test/gemini.test.js",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

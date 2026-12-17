@@ -6,6 +6,7 @@ import { usePartyfy } from './hooks/usePartyfy'
 import { useDemoState } from './hooks/useDemoState'
 import { useCoverPalette } from './hooks/useCoverPalette'
 import { useLyrics } from './hooks/useLyrics'
+import { useAiLyrics } from './hooks/useAiLyrics'
 import { SpotifyShell, type ShellMode } from './components/SpotifyShell'
 import { SpotifyMark } from './components/Icons'
 import { KaraokeOverlay } from './components/KaraokeOverlay'
@@ -54,6 +55,21 @@ export default function App(): React.JSX.Element {
   const paletteSeed = track ? track.uri || track.name : 'partyfy-idle'
   const palette = useCoverPalette(track?.cover, paletteSeed)
   const lyricsState = useLyrics(track, karaokeOpen && Boolean(track), demoActive)
+  const aiLyrics = useAiLyrics({
+    track,
+    karaokeOpen,
+    lyrics: lyricsState.lyrics,
+    lyricsLoading: lyricsState.loading,
+    enabled: settings?.geminiEnabled ?? true,
+    demo: demoActive
+  })
+  const effectiveLyrics = aiLyrics.aiLyrics ?? lyricsState.lyrics
+  const effectiveLyricsLoading = lyricsState.loading || aiLyrics.busy
+  const lyricsLoadingText = aiLyrics.transcribing
+    ? 'KI transkribiert live …'
+    : aiLyrics.generating
+      ? 'Songtext wird mit KI generiert …'
+      : undefined
 
   const handleLyricOffsetChange = useCallback((ms: number) => {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })
@@ -322,8 +338,9 @@ export default function App(): React.JSX.Element {
             key="karaoke"
             playback={playback}
             track={track}
-            lyrics={lyricsState.lyrics}
-            loading={lyricsState.loading}
+            lyrics={effectiveLyrics}
+            loading={effectiveLyricsLoading}
+            loadingText={lyricsLoadingText}
             globalOffsetMs={settings.lyricOffsetMs ?? 0}
             mode={settings.karaokeMode ?? 'precise'}
             onGlobalOffsetChange={handleLyricOffsetChange}

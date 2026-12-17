@@ -155,3 +155,19 @@ Ausgänge (USB, HDMI, Onboard) ebenso wie Bluetooth-Lautsprecher.
 Roadmap: Phase 2 Bluetooth-Pairing-Verwaltung + Latenz-Kalibrierhilfen,
 Phase 4 optional zusätzliche Eingänge (AUX/USB/BT-Quelle) und verteilte
 Ausgänge über mehrere Rechner (Netzwerk-Audio).
+
+## KI-Songtexte (Gemini, optional)
+
+Für Songs ohne synchronisierten Text hilft die Gemini-API (Key in den
+Einstellungen hinterlegen, wird lokal als `0600`-Datei gespeichert):
+
+1. **Generieren** – kennt Gemini den Songtext sicher, wird er inkl.
+   Zeitstempeln übernommen (Badge „KI-generiert“); unbekannte Songs werden
+   ehrlich als nicht gefunden gemeldet (found-Flag, keine Halluzinationen).
+2. **Live-Transkription** – sonst nimmt die App den Audio-Monitor der
+   Standard-Senke in 45-s-Häppchen auf und transkribiert sie mit Zeitstempeln
+   (Badge „KI-Transkription“); für Plain-Text-Songs liefert Gemini nur die
+   Zeitmarken („KI-Zeitmarken“), der Text bleibt unverändert.
+3. Alles wird pro Track gecacht; Quoten-Schutz über Mindestabstand und
+   Tageslimit im Main-Prozess. Audio/Text geht nur an Google, wenn das
+   Karaoke-Overlay offen ist und ein Key hinterlegt wurde.

@@ -17,6 +17,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
   const [keyConfigured, setKeyConfigured] = useState(false)
   const [soloistKeyDraft, setSoloistKeyDraft] = useState('')
   const [soloistKeyConfigured, setSoloistKeyConfigured] = useState(false)
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState('')
+  const [geminiKeyConfigured, setGeminiKeyConfigured] = useState(false)
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
   const [restarting, setRestarting] = useState(false)
   const [restartMsg, setRestartMsg] = useState('')
@@ -39,6 +41,12 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
       .getSoloistKeyStatus()
       .then((status) => {
         if (alive) setSoloistKeyConfigured(status.configured)
+      })
+      .catch(() => undefined)
+    void window.partyfy
+      .getGeminiKeyStatus()
+      .then((status) => {
+        if (alive) setGeminiKeyConfigured(status.configured)
       })
       .catch(() => undefined)
     void window.partyfy
@@ -82,6 +90,9 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
       }
       if (soloistKeyDraft.trim()) {
         await window.partyfy.setSoloistKey(soloistKeyDraft.trim())
+      }
+      if (geminiKeyDraft.trim()) {
+        await window.partyfy.setGeminiKey(geminiKeyDraft.trim())
       }
       const next = await window.partyfy.setSettings({
         ...draft,
@@ -275,6 +286,35 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             <span>
               <b>Musikvideos anzeigen</b>
               <span className="sp-field-hint">Stummes Video als Hintergrund im Now-Playing-Bildschirm (ohne Key deaktiviert).</span>
+            </span>
+          </label>
+
+          <div className="sp-field">
+            <label htmlFor="geminiKey">Gemini API-Key{geminiKeyConfigured ? ' · hinterlegt' : ''}</label>
+            <input
+              id="geminiKey"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={geminiKeyConfigured ? '•••••••• (neu eingeben zum Ersetzen)' : 'Key eingeben (optional)'}
+              value={geminiKeyDraft}
+              onChange={(e) => setGeminiKeyDraft(e.target.value)}
+            />
+            <div className="sp-field-hint">
+              Für KI-Songtexte: fehlende Texte werden mit Gemini generiert bzw. live aus dem Audio transkribiert
+              (sparsam: ein Call pro Song, gecacht). Wird nur lokal gespeichert, nie im Repo.
+            </div>
+          </div>
+
+          <label className="sp-checkbox-row">
+            <input
+              type="checkbox"
+              checked={draft.geminiEnabled ?? true}
+              onChange={(e) => update('geminiEnabled', e.target.checked)}
+            />
+            <span>
+              <b>KI-Songtext automatisch nutzen</b>
+              <span className="sp-field-hint">Wenn ein Song keinen synchronisierten Text hat, wird er mit Gemini generiert/transkribiert.</span>
             </span>
           </label>
 

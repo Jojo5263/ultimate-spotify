@@ -3,6 +3,8 @@ import type {
   BridgeState,
   DisplayInfo,
   HubStatus,
+  AiGenerateResult,
+  AiLinesEvent,
   LyricsQuery,
   LyricsResult,
   PartyfyApi,
@@ -39,6 +41,21 @@ const api: PartyfyApi = {
   setSoloistKey: (key: string) => ipcRenderer.invoke('soloist:set-key', key) as Promise<{ configured: boolean }>,
   restartSoloist: () =>
     ipcRenderer.invoke('soloist:restart') as Promise<{ ok: boolean; error?: string }>,
+  getGeminiKeyStatus: () => ipcRenderer.invoke('gemini:key-status') as Promise<{ configured: boolean }>,
+  setGeminiKey: (key: string) => ipcRenderer.invoke('gemini:set-key', key) as Promise<{ configured: boolean }>,
+  generateAiLyrics: (query: LyricsQuery) =>
+    ipcRenderer.invoke('lyrics:ai-generate', query) as Promise<AiGenerateResult>,
+  startAiTranscription: (payload: {
+    query: LyricsQuery
+    mode: 'transcribe' | 'align'
+    plainLines?: string[]
+  }) => ipcRenderer.invoke('lyrics:ai-transcribe-start', payload) as Promise<{ ok: boolean; error?: string }>,
+  stopAiTranscription: () => ipcRenderer.invoke('lyrics:ai-transcribe-stop') as Promise<void>,
+  onAiLines: (cb) => {
+    const listener = (_event: unknown, payload: AiLinesEvent): void => cb(payload)
+    ipcRenderer.on('ai:lines', listener)
+    return () => ipcRenderer.removeListener('ai:lines', listener)
+  },
   getHubStatus: () => ipcRenderer.invoke('hub:status') as Promise<HubStatus>,
   hubStart: () => ipcRenderer.invoke('hub:start') as Promise<HubStatus>,
   hubStop: () => ipcRenderer.invoke('hub:stop') as Promise<HubStatus>,

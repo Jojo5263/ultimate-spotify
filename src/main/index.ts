@@ -12,6 +12,13 @@ import { createHubController, type HubController } from '../../hub/controller.js
 import { SoloistBridge } from './soloist'
 import { getLyrics } from './lyrics'
 import { configureVideo, hasYouTubeApiKey, searchVideo, setYouTubeApiKey } from './video'
+import {
+  configureGemini,
+  generateLyrics,
+  hasGeminiKey,
+  setGeminiKey
+} from './gemini'
+import { startTranscription, stopTranscription } from './transcription'
 import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, VideoQuery, WindowMode } from '../shared/types'
 
 const DEFAULT_SETTINGS: Settings = {
@@ -23,7 +30,8 @@ const DEFAULT_SETTINGS: Settings = {
   blur: 48,
   lyricOffsetMs: 0,
   karaokeMode: 'precise',
-  videoEnabled: true
+  videoEnabled: true,
+  geminiEnabled: true
 }
 
 const argv = process.argv.slice(1)
@@ -320,6 +328,33 @@ function registerIpc(): void {
     return { configured: hasYouTubeApiKey() }
   })
 
+  ipcMain.handle('gemini:key-status', () => ({ configured: hasGeminiKey() }))
+  ipcMain.handle('gemini:set-key', (_event, key: string) => {
+    setGeminiKey(key)
+    return { configured: hasGeminiKey() }
+  })
+  ipcMain.handle('lyrics:ai-generate', (_event, query: LyricsQuery) => generateLyrics(query))
+  ipcMain.handle(
+    'lyrics:ai-transcribe-start',
+    async (_event, payload: { query: LyricsQuery; mode: 'transcribe' | 'align'; plainLines?: string[] }) => {
+      if (!hasGeminiKey()) return { ok: false, error: 'Kein Gemini-Key hinterlegt' }
+      try {
+        await startTranscription({
+          query: payload.query,
+          mode: payload.mode,
+          plainLines: payload.plainLines,
+          onLines: (push) => broadcast('ai:lines', push)
+        })
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+  )
+  ipcMain.handle('lyrics:ai-transcribe-stop', async () => {
+    await stopTranscription()
+  })
+
   const soloistApiKeyPath = (): string => {
     const dataHome = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
     return join(dataHome, 'soloist', 'credentials', 'api_key')
@@ -410,6 +445,7 @@ if (!gotLock) {
       statePath: join(app.getPath('userData'), '.hub-state.json')
     })
     configureVideo(app.getPath('userData'))
+    configureGemini(app.getPath('userData'))
     if (!process.env['ELECTRON_RENDERER_URL']) {
       try {
         rendererServerUrl = await startRendererServer(join(__dirname, '../renderer'))
@@ -461,5 +497,6 @@ if (!gotLock) {
     }
     bridge?.stop()
     rendererServer?.close()
+    void stopTranscription()
   })
 }
