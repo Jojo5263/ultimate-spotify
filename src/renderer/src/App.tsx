@@ -298,6 +298,7 @@ export default function App(): React.JSX.Element {
         mode={mode}
         playback={shellPlayback}
         queue={queue}
+        history={active?.history ?? []}
         settings={shellSettings}
         deviceName={deviceName}
         isPlaying={shellPlayback?.status === 'playing'}

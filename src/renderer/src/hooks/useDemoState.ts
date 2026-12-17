@@ -32,7 +32,8 @@ function buildDemoState({ index, baseMs, anchorMs }: DemoClock): BridgeState {
     soloistUrl: 'demo://partyfy',
     auth: { loggedIn: true, isActive: true, deviceName: 'Demo Party Screen' },
     playback,
-    queue: buildDemoQueue(index)
+    queue: buildDemoQueue(index),
+    history: []
   }
 }
 

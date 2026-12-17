@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
-import type { PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
+import type { PlaybackSnapshot, QueueEntry, Settings, TrackHistoryEntry, TrackInfo } from '@shared/types'
 import {
   IconDevices,
   IconHeart,
@@ -65,6 +65,7 @@ type ShellProps = {
   mode: ShellMode
   playback: PlaybackSnapshot | null
   queue: { previous: QueueEntry[]; upcoming: QueueEntry[] }
+  history: TrackHistoryEntry[]
   settings: Settings
   deviceName: string
   isPlaying: boolean
@@ -75,6 +76,7 @@ export function SpotifyShell({
   mode,
   playback,
   queue,
+  history,
   settings,
   deviceName,
   isPlaying,
@@ -156,15 +158,45 @@ export function SpotifyShell({
             </div>
           </div>
 
-          {queue.previous.length > 0 ? (
+          {history.length > 0 || queue.previous.length > 0 ? (
             <>
               <div className="sp-lib-label">Zuletzt gespielt</div>
-              {queue.previous.slice(0, 4).map((entry) => (
-                <div className="sp-recent" key={entry.uid}>
-                  <TrackArt track={entry.track} className="sp-recent-art" />
+              {(history.length > 0
+                ? history.slice(0, 4).map((h) => ({
+                    key: `${h.uri}-${h.endedAt}`,
+                    name: h.name,
+                    artists: h.artists,
+                    cover: h.cover,
+                    skipped: h.skipped,
+                    origin: h.origin
+                  }))
+                : queue.previous.slice(0, 4).map((entry) => ({
+                    key: entry.uid,
+                    name: entry.track.name,
+                    artists: entry.track.artists,
+                    cover: entry.track.cover,
+                    skipped: false,
+                    origin: sourceIsJam(entry.source) ? ('jam' as const) : ('playlist' as const)
+                  }))
+              ).map((item) => (
+                <div className="sp-recent" key={item.key}>
+                  <TrackArt
+                    track={{ uri: '', name: item.name, artists: item.artists, cover: item.cover }}
+                    className="sp-recent-art"
+                  />
                   <div className="sp-lib-text">
-                    <div className="sp-lib-name">{entry.track.name}</div>
-                    <div className="sp-lib-sub">{entry.track.artists.join(', ') || 'Unbekannter Artist'}</div>
+                    <div className="sp-lib-name">
+                      {item.name}
+                      {item.skipped ? (
+                        <span className="sp-recent-skip" title="Übersprungen" aria-label="Übersprungen">
+                          <IconNext className="sp-ico" />
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="sp-lib-sub">
+                      {item.artists.join(', ') || 'Unbekannter Artist'}
+                      {item.origin === 'jam' ? ' · Jam' : item.origin === 'playlist' ? ' · Playlist' : ''}
+                    </div>
                   </div>
                 </div>
               ))}

@@ -3054,3 +3054,16 @@ kbd {
     margin-top: 12px;
   }
 }
+
+/* Skip-Marker in der Sidebar-Historie */
+.sp-recent-skip {
+  display: inline-flex;
+  margin-left: 6px;
+  color: #f15e6c;
+  vertical-align: -2px;
+}
+
+.sp-recent-skip .sp-ico {
+  width: 12px;
+  height: 12px;
+}

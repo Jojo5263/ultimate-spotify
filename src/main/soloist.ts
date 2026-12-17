@@ -1,9 +1,13 @@
 import { EventEmitter } from 'events'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { dirname } from 'path'
 import type {
   BridgeState,
+  HistoryOrigin,
   PlaybackSnapshot,
   PlaybackStatus,
   QueueEntry,
+  TrackHistoryEntry,
   TrackInfo
 } from '../shared/types'
 
@@ -112,6 +116,12 @@ function normalizePlayback(raw: AnyRecord): PlaybackSnapshot {
   }
 }
 
+/** Übersprungen = deutlich vor dem Ende verlassen (<90 % gespielt, >8 s Rest). */
+export function isSkippedPlay(playedMs: number, durationMs: number): boolean {
+  if (!durationMs || durationMs <= 0) return false
+  return playedMs < durationMs * 0.9 && durationMs - playedMs > 8000
+}
+
 export class SoloistBridge extends EventEmitter {
   private ws: WebSocket | null = null
   private url: string
@@ -121,12 +131,98 @@ export class SoloistBridge extends EventEmitter {
   private lastEmitAt = 0
   private closed = false
 
+  private readonly historyPath?: string
+  private history: TrackHistoryEntry[] = []
+  private readonly queuedAtByUid = new Map<string, number>()
+  private currentPlay: {
+    uri: string
+    startedAt: number
+    origin: HistoryOrigin
+    queuedAt?: number
+  } | null = null
+
   public state: BridgeState
 
-  constructor(url: string) {
+  constructor(url: string, opts?: { historyPath?: string }) {
     super()
     this.url = url
+    this.historyPath = opts?.historyPath
+    this.history = this.loadHistory()
     this.state = this.emptyState(url)
+  }
+
+  private loadHistory(): TrackHistoryEntry[] {
+    if (!this.historyPath) return []
+    try {
+      if (!existsSync(this.historyPath)) return []
+      const parsed = JSON.parse(readFileSync(this.historyPath, 'utf8')) as unknown
+      if (!Array.isArray(parsed)) return []
+      return parsed.filter(
+        (e): e is TrackHistoryEntry =>
+          !!e && typeof e === 'object' && typeof (e as TrackHistoryEntry).uri === 'string'
+      ).slice(0, 50)
+    } catch {
+      return []
+    }
+  }
+
+  private saveHistory(): void {
+    if (!this.historyPath) return
+    try {
+      mkdirSync(dirname(this.historyPath), { recursive: true })
+      writeFileSync(this.historyPath, JSON.stringify(this.history.slice(0, 50)), 'utf8')
+    } catch {
+      // Persistenz ist optional – In-Memory-History bleibt bestehen.
+    }
+  }
+
+  private registerQueueTimestamps(queue: BridgeState['queue']): void {
+    const now = Date.now()
+    for (const entry of [...queue.upcoming, ...queue.previous]) {
+      if (!this.queuedAtByUid.has(entry.uid)) this.queuedAtByUid.set(entry.uid, now)
+    }
+  }
+
+  private originForUri(uri: string): { origin: HistoryOrigin; queuedAt?: number } {
+    const entries = [...this.state.queue.upcoming, ...this.state.queue.previous]
+    const entry = entries.find((e) => e.track.uri === uri)
+    if (!entry) return { origin: 'unknown' }
+    return {
+      origin: entry.source === 'queue' ? 'jam' : entry.source === 'context' ? 'playlist' : 'unknown',
+      queuedAt: this.queuedAtByUid.get(entry.uid)
+    }
+  }
+
+  private beginPlay(track: TrackInfo, positionMs: number, speed: number): void {
+    const { origin, queuedAt } = this.originForUri(track.uri)
+    const startedAt = speed > 0 ? Date.now() - positionMs / speed : Date.now()
+    this.currentPlay = { uri: track.uri, startedAt, origin, queuedAt }
+  }
+
+  private finalizeCurrentPlay(endedAt: number): void {
+    const cur = this.currentPlay
+    const pb = this.state.playback
+    this.currentPlay = null
+    if (!cur || !pb?.track || pb.track.uri !== cur.uri) return
+    const durationMs = pb.track.durationMs ?? 0
+    const rawPlayed = this.estimatedPosition(endedAt)
+    const playedMs = durationMs > 0 ? Math.min(rawPlayed, durationMs) : Math.max(0, rawPlayed)
+    if (playedMs < 3000) return
+    const entry: TrackHistoryEntry = {
+      uri: pb.track.uri,
+      name: pb.track.name,
+      artists: pb.track.artists,
+      cover: pb.track.cover,
+      durationMs: durationMs > 0 ? durationMs : undefined,
+      startedAt: cur.startedAt,
+      endedAt,
+      playedMs: Math.round(playedMs),
+      skipped: isSkippedPlay(playedMs, durationMs),
+      origin: cur.origin,
+      queuedAt: cur.queuedAt
+    }
+    this.history = [entry, ...this.history].slice(0, 50)
+    this.saveHistory()
   }
 
   private emptyState(url: string, error?: string): BridgeState {
@@ -136,7 +232,8 @@ export class SoloistBridge extends EventEmitter {
       soloistUrl: url,
       auth: { loggedIn: false, isActive: false, deviceName: '' },
       playback: null,
-      queue: { previous: [], upcoming: [] }
+      queue: { previous: [], upcoming: [] },
+      history: this.history
     }
   }
 
@@ -213,6 +310,7 @@ export class SoloistBridge extends EventEmitter {
     const ab = next.auth
     if (aa.loggedIn !== ab.loggedIn || aa.isActive !== ab.isActive || aa.deviceName !== ab.deviceName) return true
     if (prev.queue !== next.queue && JSON.stringify(prev.queue) !== JSON.stringify(next.queue)) return true
+    if (prev.history !== next.history) return true
 
     const pla = prev.playback
     const plb = next.playback
@@ -373,8 +471,19 @@ export class SoloistBridge extends EventEmitter {
           normalized.speed,
           trackChanged
         )
+        const newTrack = normalized.track
+        if (prev?.track && newTrack && prev.track.uri !== newTrack.uri) {
+          this.finalizeCurrentPlay(normalized.timestampMs)
+        } else if (prev?.track && newTrack && prev.track.uri === newTrack.uri && this.currentPlay) {
+          const prevEst = this.estimatedPosition(normalized.timestampMs)
+          if (prevEst - normalized.positionMs > 5000) this.finalizeCurrentPlay(normalized.timestampMs)
+        }
+        if (newTrack && this.currentPlay?.uri !== newTrack.uri) {
+          this.beginPlay(newTrack, normalized.positionMs, normalized.speed)
+        }
         this.patch({
           connected: true,
+          history: this.history,
           playback: { ...normalized, ...anchored },
           auth: {
             ...this.state.auth,
@@ -386,7 +495,14 @@ export class SoloistBridge extends EventEmitter {
       case 'track_changed': {
         const track = normalizeTrack(msg.item)
         const prev = this.state.playback
+        if (prev?.track && track && prev.track.uri !== track.uri) {
+          this.finalizeCurrentPlay(Date.now())
+        }
+        if (track && this.currentPlay?.uri !== track.uri) {
+          this.beginPlay(track, 0, 1)
+        }
         this.patch({
+          history: this.history,
           playback: {
             status: prev?.status ?? 'playing',
             track,
@@ -449,7 +565,9 @@ export class SoloistBridge extends EventEmitter {
         break
       }
       case 'queue_changed': {
-        this.patch({ queue: normalizeQueue(msg) })
+        const queue = normalizeQueue(msg)
+        this.registerQueueTimestamps(queue)
+        this.patch({ queue })
         break
       }
       case 'device_changed': {

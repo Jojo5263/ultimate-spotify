@@ -236,7 +236,8 @@ function registerIpc(): void {
       soloistUrl: effectiveSettings().soloistUrl,
       auth: { loggedIn: false, isActive: false, deviceName: '' },
       playback: null,
-      queue: { previous: [], upcoming: [] }
+      queue: { previous: [], upcoming: [] },
+      history: []
     }
   })
 
@@ -376,7 +377,9 @@ if (!gotLock) {
       saveSettings()
     }
 
-    bridge = new SoloistBridge(effectiveSettings().soloistUrl)
+    bridge = new SoloistBridge(effectiveSettings().soloistUrl, {
+      historyPath: join(app.getPath('userData'), 'play-history.json')
+    })
     bridge.on('state', (state: BridgeState) => broadcast('state:update', state))
     bridge.start()
 

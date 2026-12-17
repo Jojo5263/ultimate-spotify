@@ -30,6 +30,25 @@ export type PlaybackSnapshot = {
   repeat?: string
 }
 
+export type HistoryOrigin = 'jam' | 'playlist' | 'unknown'
+
+export type TrackHistoryEntry = {
+  uri: string
+  name: string
+  artists: string[]
+  cover?: string
+  durationMs?: number
+  /** Epoch-ms: Wiedergabestart / -ende */
+  startedAt: number
+  endedAt: number
+  playedMs: number
+  /** Vorzeitig übersprungen (nicht natürlich zu Ende gespielt). */
+  skipped: boolean
+  origin: HistoryOrigin
+  /** Epoch-ms, wann der Song (beobachtet) in die Queue kam – falls bekannt. */
+  queuedAt?: number
+}
+
 export type BridgeState = {
   connected: boolean
   error?: string
@@ -44,6 +63,8 @@ export type BridgeState = {
     previous: QueueEntry[]
     upcoming: QueueEntry[]
   }
+  /** Eigene Wiedergabe-Historie (neueste zuerst), inkl. Skip-Erkennung. */
+  history: TrackHistoryEntry[]
 }
 
 export type KaraokeMode = 'precise' | 'line'
