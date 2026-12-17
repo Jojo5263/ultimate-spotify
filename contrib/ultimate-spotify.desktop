@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Ultimate Spotify
-Comment=Spotify-Party-Display mit Karaoke und Audio-Hub
-Exec=__ULTIMATE_SPOTIFY_DIR__/scripts/start-display.sh
-Terminal=false
-X-GNOME-Autostart-enabled=true

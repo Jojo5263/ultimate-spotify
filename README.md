@@ -90,13 +90,6 @@ Gematcht wird über Titel, Artist(s), Album und Dauer (mit Ähnlichkeitsprüfung
 
 Die Hintergrundfarbe des Now-Playing-Screens wird aus dem aktuellen Cover abgeleitet (Canvas, mit Hash-Fallback), bleibt aber dezent im Spotify-Grün/Schwarz-Rahmen. Der Bildschirm bleibt per `powerSaveBlocker` wach.
 
-## Autostart (optional)
-
-```bash
-mkdir -p ~/.config/autostart
-cp ~/partyfy-display/contrib/partyfy-display.desktop ~/.config/autostart/
-```
-
 ## Soloist
 
 ```bash
@@ -157,20 +150,23 @@ Phase 4 optional zusätzliche Eingänge (AUX/USB/BT-Quelle) und verteilte
 Ausgänge über mehrere Rechner (Netzwerk-Audio).
 
 
-## Plug-and-Play (z. B. PC beim Kumpel)
+## Installation (ein Befehl)
 
-Ziel: PC hinstellen, Strom + HDMI anschließen, einschalten – fertig.
-
-Einmalig auf dem Ziel-PC (Linux mit PipeWire):
+Auf dem Ziel-PC (Linux mit PipeWire) genau **ein** Skript ausführen:
 
 ```bash
 git clone https://github.com/Jojo5263/ultimate-spotify.git
 cd ultimate-spotify
-npm install && npm run build
-bash scripts/install-autostart.sh
+bash scripts/install.sh
 ```
 
-Voraussetzung: Soloist ist installiert und einmalig in Spotify eingeloggt
-(der Dienst startet danach ebenfalls automatisch). Nach dem ersten Start
-Jam-Link und ggf. API-Keys einmalig unter `F1` setzen – sie werden lokal
-auf dem PC gespeichert und sind ab dann bei jedem Boot automatisch aktiv.
+Das Skript prüft die Voraussetzungen (Node ≥ 18, PipeWire, ffmpeg, Soloist),
+installiert die Dependencies und baut die App. Start danach wie gewohnt:
+
+```bash
+./scripts/start-display.sh
+```
+
+Kein Autostart nötig: Soloist muss einmalig installiert und in Spotify
+eingeloggt sein (siehe Abschnitt „Soloist“), danach reicht das Start-Skript.
+Jam-Link/API-Keys einmalig unter `F1` setzen – sie werden lokal gespeichert.
