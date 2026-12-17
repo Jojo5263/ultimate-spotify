@@ -59,27 +59,6 @@ export type Settings = {
   lyricOffsetMs?: number
   /** 'precise' = Füllung folgt exakt der Position; 'line' = nur aktuelle Zeile markieren. */
   karaokeMode?: KaraokeMode
-  /** Musikvideo als stummer Hintergrund im Now-Playing-Screen anzeigen. */
-  videoEnabled?: boolean
-  /** KI-Songtext (Gemini): generieren/transkribieren, wenn kein Text vorhanden ist. */
-  geminiEnabled?: boolean
-}
-
-export type VideoKind = 'official' | 'topic' | 'lyric' | 'other'
-
-export type VideoInfo = {
-  videoId: string
-  title: string
-  channel: string
-  kind: VideoKind
-  durationMs: number
-}
-
-export type VideoQuery = {
-  uri?: string
-  trackName: string
-  artists: string[]
-  durationMs?: number
 }
 
 export type DisplayInfo = {
@@ -115,35 +94,7 @@ export type LyricLine = {
   words?: LyricWord[]
 }
 
-export type LyricsSource =
-  | 'demo'
-  | 'lrclib'
-  | 'lyrics.ovh'
-  | 'amll'
-  | 'youtube'
-  | 'gemini-generated'
-  | 'gemini-transcribed'
-  | 'gemini-timestamped'
-
-export type AiLyricsSource = 'gemini-generated' | 'gemini-transcribed' | 'gemini-timestamped'
-
-export type AiLyricsResult = {
-  source: AiLyricsSource
-  lines: LyricLine[]
-  language?: string
-}
-
-export type AiGenerateResult = {
-  state: 'found' | 'not-found' | 'error'
-  lyrics?: AiLyricsResult
-}
-
-export type AiLinesEvent = {
-  uri: string
-  source: AiLyricsSource
-  lines: LyricLine[]
-  complete: boolean
-}
+export type LyricsSource = 'demo' | 'lrclib' | 'lyrics.ovh' | 'amll'
 
 export type LyricsStatus = 'found' | 'instrumental' | 'not-found' | 'error'
 
@@ -191,22 +142,9 @@ export type PartyfyApi = {
   setWindowMode: (mode: WindowMode) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
   getLyrics: (query: LyricsQuery) => Promise<LyricsResult>
-  getVideo: (query: VideoQuery) => Promise<VideoInfo | null>
-  getVideoKeyStatus: () => Promise<{ configured: boolean }>
-  setVideoKey: (key: string) => Promise<{ configured: boolean }>
   getSoloistKeyStatus: () => Promise<{ configured: boolean }>
   setSoloistKey: (key: string) => Promise<{ configured: boolean }>
   restartSoloist: () => Promise<{ ok: boolean; error?: string }>
-  getGeminiKeyStatus: () => Promise<{ configured: boolean }>
-  setGeminiKey: (key: string) => Promise<{ configured: boolean }>
-  generateAiLyrics: (query: LyricsQuery) => Promise<AiGenerateResult>
-  startAiTranscription: (payload: {
-    query: LyricsQuery
-    mode: 'transcribe' | 'align'
-    plainLines?: string[]
-  }) => Promise<{ ok: boolean; error?: string }>
-  stopAiTranscription: () => Promise<void>
-  onAiLines: (cb: (event: AiLinesEvent) => void) => () => void
   getHubStatus: () => Promise<HubStatus>
   hubStart: () => Promise<HubStatus>
   hubStop: () => Promise<HubStatus>

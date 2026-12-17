@@ -13,12 +13,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
   const [draft, setDraft] = useState<Settings>(settings)
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
   const [saving, setSaving] = useState(false)
-  const [keyDraft, setKeyDraft] = useState('')
-  const [keyConfigured, setKeyConfigured] = useState(false)
   const [soloistKeyDraft, setSoloistKeyDraft] = useState('')
   const [soloistKeyConfigured, setSoloistKeyConfigured] = useState(false)
-  const [geminiKeyDraft, setGeminiKeyDraft] = useState('')
-  const [geminiKeyConfigured, setGeminiKeyConfigured] = useState(false)
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
   const [restarting, setRestarting] = useState(false)
   const [restartMsg, setRestartMsg] = useState('')
@@ -32,21 +28,9 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
       })
       .catch(() => undefined)
     void window.partyfy
-      .getVideoKeyStatus()
-      .then((status) => {
-        if (alive) setKeyConfigured(status.configured)
-      })
-      .catch(() => undefined)
-    void window.partyfy
       .getSoloistKeyStatus()
       .then((status) => {
         if (alive) setSoloistKeyConfigured(status.configured)
-      })
-      .catch(() => undefined)
-    void window.partyfy
-      .getGeminiKeyStatus()
-      .then((status) => {
-        if (alive) setGeminiKeyConfigured(status.configured)
       })
       .catch(() => undefined)
     void window.partyfy
@@ -85,14 +69,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
     if (saving) return
     setSaving(true)
     try {
-      if (keyDraft.trim()) {
-        await window.partyfy.setVideoKey(keyDraft.trim())
-      }
       if (soloistKeyDraft.trim()) {
         await window.partyfy.setSoloistKey(soloistKeyDraft.trim())
-      }
-      if (geminiKeyDraft.trim()) {
-        await window.partyfy.setGeminiKey(geminiKeyDraft.trim())
       }
       const next = await window.partyfy.setSettings({
         ...draft,
@@ -259,64 +237,6 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               aktuelle Zeile komplett markiert.
             </div>
           </div>
-
-          <div className="sp-field">
-            <label htmlFor="youtubeKey">YouTube API-Key{keyConfigured ? ' · hinterlegt' : ''}</label>
-            <input
-              id="youtubeKey"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={keyConfigured ? '•••••••• (neu eingeben zum Ersetzen)' : 'Key eingeben (optional)'}
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-            />
-            <div className="sp-field-hint">
-              Für Musikvideos pro Song (YouTube Data API v3, kostenloser Google-Key). Wird nur lokal gespeichert,
-              nie im Repo.
-            </div>
-          </div>
-
-          <label className="sp-checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.videoEnabled ?? true}
-              onChange={(e) => update('videoEnabled', e.target.checked)}
-            />
-            <span>
-              <b>Musikvideos anzeigen</b>
-              <span className="sp-field-hint">Stummes Video im Now-Playing-Bildschirm (ohne Key deaktiviert).</span>
-            </span>
-          </label>
-
-          <div className="sp-field">
-            <label htmlFor="geminiKey">Gemini API-Key{geminiKeyConfigured ? ' · hinterlegt' : ''}</label>
-            <input
-              id="geminiKey"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={geminiKeyConfigured ? '•••••••• (neu eingeben zum Ersetzen)' : 'Key eingeben (optional)'}
-              value={geminiKeyDraft}
-              onChange={(e) => setGeminiKeyDraft(e.target.value)}
-            />
-            <div className="sp-field-hint">
-              Für automatisch ergänzte Songtexte (generiert oder live aus dem Audio erstellt, sparsam: ein Call
-              pro Song, gecacht). Wird nur lokal gespeichert, nie im Repo.
-            </div>
-          </div>
-
-          <label className="sp-checkbox-row">
-            <input
-              type="checkbox"
-              checked={draft.geminiEnabled ?? true}
-              onChange={(e) => update('geminiEnabled', e.target.checked)}
-            />
-            <span>
-              <b>Songtext automatisch ergänzen</b>
-              <span className="sp-field-hint">Wenn ein Song keinen synchronisierten Text hat, wird er automatisch erstellt bzw. getaktet.</span>
-            </span>
-          </label>
 
           <div className="sp-field">
             <label htmlFor="soloistKey">Soloist API-Key{soloistKeyConfigured ? ' · hinterlegt' : ''}</label>

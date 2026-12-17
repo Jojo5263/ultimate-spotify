@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { parseTtml, parseTtmlTime } from '../src/main/amll.ts'
-import { json3ToLines } from '../src/main/captions.ts'
 
 describe('parseTtmlTime', () => {
   test('parses mm:ss.mmm and hh:mm:ss.mmm', () => {
@@ -54,25 +53,3 @@ describe('parseTtml', () => {
   })
 })
 
-describe('json3ToLines', () => {
-  test('removes rolling ASR duplicates and splits lines at gaps', () => {
-    const events = [
-      { tStartMs: 0, dDurationMs: 3000, segs: [{ utf8: 'hello world this' }] },
-      { tStartMs: 2000, dDurationMs: 3000, segs: [{ utf8: 'world this is a test' }] },
-      { tStartMs: 6000, dDurationMs: 2000, segs: [{ utf8: 'next sentence.' }] },
-      { tStartMs: 10000, dDurationMs: 1500, segs: [{ utf8: 'far away' }] }
-    ]
-    const lines = json3ToLines(events)
-    assert.equal(lines[0].text, 'hello world this is a test')
-    assert.equal(lines[0].timeMs, 0)
-    assert.equal(lines[1].text, 'next sentence.')
-    assert.equal(lines[1].timeMs, 6000)
-    assert.equal(lines[2].text, 'far away')
-    assert.equal(lines.length, 3)
-  })
-
-  test('skips events without segments', () => {
-    assert.deepEqual(json3ToLines([{ tStartMs: 0, dDurationMs: 1000, segs: [] }]), [])
-    assert.deepEqual(json3ToLines([]), [])
-  })
-})

@@ -72,11 +72,10 @@ Spotify hat **keine Jam-API** – der Beitrittslink muss einmal aus der Spotify-
 
 - **Now Playing** – Spotify-Desktop-Layout: Cover mit weichem Farbverlauf aus dem Cover, Titel/Artist/Album, „Jetzt läuft"-Ansicht, großer Cover-Bereich, Karaoke-Button, Warteschlange rechts, Player-Bar unten mit interpoliertem Fortschritt und Geräteanzeige. Der optionale Ticker wird für Screenreader hinterlegt.
 - **Karaoke** (`K` oder Button) – Vollbild-Overlay im Spotify-Look mit verschwommenem Cover-Hintergrund. Bei synchronisierten Texten wird die aktive Zeile groß hervorgehoben und füllt sich mit der Wiedergabe (bei wortgenauen LRC-Daten Wort für Wort). Die Timeline unten zeigt einen Marker pro Textzeile, den aktuellen Marker grün und den Fortschritts-Punkt. Bei ungetakteten Texten läuft der Text ohne Zeitmarker sanft mit; Laden, Instrumental, „nicht gefunden“ und Fehler haben eigene Zustände inklusive Retry. Die Zeitmarken bleiben unverändert; für den letzten Rest lässt sich der Text feinjustieren (`,`/`.` bzw. Slider/Buttons im Overlay; global gespeichert, bleibt beim Songwechsel erhalten). Da LRC nur Startzeiten kennt (Spotifys Musixmatch-Daten führen echte Endzeiten mit), wird das gesungene Ende jeder Zeile geschätzt – aus Wort-Zeitmarken oder aus Textlänge × Tempo der Nachbarzeilen, gedeckelt auf den nächsten Zeilenstart. In Pausen/Instrumental-Teilen dunkelt die letzte Zeile dann ab statt bis zur nächsten Zeile aktiv zu bleiben; der Footer zeigt „Pause“ mit animierten Punkten. Leere Zeitmarken im LRC (Pausenmarker) werden als solche respektiert. In den Einstellungen lässt sich zwischen **Positionsmodus** (genaue Füllung/Wort für Wort) und **Zeilenmodus** (einfach nur die aktuelle Zeile komplett markieren) umschalten.
-- **Musikvideo** (optional, YouTube-Key nötig) – Zum laufenden Song wird automatisch das passende YouTube-Video gesucht (Dauer-/Kanal-Ranking, persistenter Cache inkl. Negativ-Ergebnissen, max. eine Suche pro Song) und stumm als Hintergrund im Now-Playing-Bildschirm gezeigt (Spotify bleibt die Tonspur). Ohne Treffer oder ohne Key bleibt es beim Cover-Design.
 - **Idle / Jam** – Riesiger Jam-QR-Code, „Als Nächstes"/„Zuletzt"-Liste; bei Pause mit Hinweis auf den pausierten Track.
 - **Pairing** – Anleitung, solange Soloist noch nicht mit Spotify verbunden ist.
 - **Soloist offline** – wenn der Dienst nicht erreichbar ist; verbindet automatisch neu.
-- **Einstellungen** (`F1`) – Jam-Link, Ticker-Text, Soloist-URL, Bildschirmauswahl, Hintergrund-Blur, Karaoke-Zeitversatz (global), Karaoke-Modus (Positionsgenau/Zeile), YouTube-API-Key, Soloist-API-Key (inkl. Dienst-Neustart), Audio-Hub-Status, Demo-Modus.
+- **Einstellungen** (`F1`) – Jam-Link, Ticker-Text, Soloist-URL, Bildschirmauswahl, Hintergrund-Blur, Karaoke-Zeitversatz (global), Karaoke-Modus (Positionsgenau/Zeile), Soloist-API-Key (inkl. Dienst-Neustart), Audio-Hub-Status, Demo-Modus.
 
 ### Woher kommen die Songtexte?
 
@@ -156,18 +155,3 @@ Roadmap: Phase 2 Bluetooth-Pairing-Verwaltung + Latenz-Kalibrierhilfen,
 Phase 4 optional zusätzliche Eingänge (AUX/USB/BT-Quelle) und verteilte
 Ausgänge über mehrere Rechner (Netzwerk-Audio).
 
-## KI-Songtexte (Gemini, optional)
-
-Für Songs ohne synchronisierten Text hilft die Gemini-API (Key in den
-Einstellungen hinterlegen, wird lokal als `0600`-Datei gespeichert):
-
-1. **Generieren** – kennt Gemini den Songtext sicher, wird er inkl.
-   Zeitstempeln übernommen (Badge „KI-generiert“); unbekannte Songs werden
-   ehrlich als nicht gefunden gemeldet (found-Flag, keine Halluzinationen).
-2. **Live-Transkription** – sonst nimmt die App den Audio-Monitor der
-   Standard-Senke in 45-s-Häppchen auf und transkribiert sie mit Zeitstempeln
-   (Badge „KI-Transkription“); für Plain-Text-Songs liefert Gemini nur die
-   Zeitmarken („KI-Zeitmarken“), der Text bleibt unverändert.
-3. Alles wird pro Track gecacht; Quoten-Schutz über Mindestabstand und
-   Tageslimit im Main-Prozess. Audio/Text geht nur an Google, wenn das
-   Karaoke-Overlay offen ist und ein Key hinterlegt wurde.

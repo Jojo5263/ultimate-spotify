@@ -13,8 +13,7 @@
     "app:demo": "electron . --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --demo --windowed",
     "hub": "node hub/cli.js",
     "test:hub": "node --test hub/test/",
-    "test:video": "node --test test/",
-    "test:gemini": "node --test test/gemini.test.js",
+    "test": "node --test test/ hub/test/",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

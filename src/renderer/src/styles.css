@@ -485,33 +485,6 @@ kbd {
   transition: background 0.6s ease;
 }
 
-/* Musikvideo als 16:9-Panel an der Cover-Position (stumm, wie ein TV-Bild im Bild) */
-.sp-video-wrap {
-  flex: 0 0 auto;
-  width: clamp(320px, min(56vh, 37vw), 640px);
-  aspect-ratio: 16 / 9;
-  border-radius: 12px;
-  overflow: hidden;
-  background: #000;
-  box-shadow:
-    0 24px 70px rgba(0, 0, 0, 0.55),
-    0 0 0 1px rgba(255, 255, 255, 0.08);
-}
-
-.sp-video-frame {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  pointer-events: none;
-}
-
-@media (max-height: 800px) {
-  .sp-video-wrap {
-    width: clamp(280px, min(48vh, 34vw), 520px);
-  }
-}
-
 .sp-hero {
   position: relative;
   z-index: 2;

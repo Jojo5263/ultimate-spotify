@@ -1,6 +1,5 @@
 import type { LyricLine, LyricsQuery, LyricsResult, LyricWord } from '../shared/types'
 import { fetchAmllLyrics } from './amll.ts'
-import { fetchYouTubeCaptionLyrics } from './captions.ts'
 
 /**
  * Songtext-Beschaffung für das Karaoke-Overlay.
@@ -9,9 +8,7 @@ import { fetchYouTubeCaptionLyrics } from './captions.ts'
  * Deshalb läuft die Kette (synchronisierte Quellen zuerst):
  *   1. LRCLIB – synchronisierte LRC-Zeilen (inkl. wortgenauer Zeitmarker)
  *   2. AMLL TTML-Datenbank – exakt per Spotify-ID, sonst per Suche (wortgenau)
- *   3. YouTube-Untertitel zum gefundenen Musikvideo (Innertube, ohne Key)
- *   4. LRCLIB Plain-Text, dann Lyrics.ovh als ungetaktete Fallbacks
- * Ergänzungen (KI-Generierung/-Transkription) greifen erst danach im Renderer.
+ *   3. LRCLIB Plain-Text, dann Lyrics.ovh als ungetaktete Fallbacks
  */
 
 const USER_AGENT = 'PartyfyDisplay/1.0 (local Spotify display client)'
@@ -524,10 +521,10 @@ async function resolveLyrics(query: LyricsQuery): Promise<LyricsResult> {
     return { status: 'not-found', synced: false, source: null, lines: [] }
   }
 
-  // Alle Quellen parallel anfragen (LRCLIB, AMLL, Captions) – die Kette
+  // Alle Quellen parallel anfragen (LRCLIB + AMLL) – die Kette
   // wartet nur auf die langsamste, statt sie seriell zu durchlaufen.
   let lrclibReachable = false
-  const [lrclibFound, amll, captionLines] = await Promise.all([
+  const [lrclibFound, amll] = await Promise.all([
     findLrclibMatch(query)
       .then((found) => {
         lrclibReachable = found.reachable
@@ -539,10 +536,6 @@ async function resolveLyrics(query: LyricsQuery): Promise<LyricsResult> {
       }),
     fetchAmllLyrics(query).catch((err) => {
       console.warn('[partyfy] AMLL lookup failed:', err instanceof Error ? err.message : err)
-      return null
-    }),
-    fetchYouTubeCaptionLyrics(query).catch((err) => {
-      console.warn('[partyfy] YouTube captions lookup failed:', err instanceof Error ? err.message : err)
       return null
     })
   ])
@@ -579,9 +572,6 @@ async function resolveLyrics(query: LyricsQuery): Promise<LyricsResult> {
     return { status: 'instrumental', synced: false, source: 'lrclib', lines: [] }
   }
 
-  if (captionLines && captionLines.length > 0) {
-    return { status: 'found', synced: true, source: 'youtube', lines: captionLines }
-  }
 
   if (typeof lrclibMatch?.plainLyrics === 'string' && lrclibMatch.plainLyrics.trim()) {
     const plain = parsePlainLyrics(lrclibMatch.plainLyrics)

@@ -2,8 +2,6 @@ import { app, BrowserWindow, ipcMain, powerSaveBlocker, screen, Menu } from 'ele
 import { dirname, join } from 'path'
 import { homedir } from 'os'
 import { execFile } from 'child_process'
-import { createServer, type Server as HttpServer } from 'http'
-import { readFile } from 'fs/promises'
 import { promisify } from 'util'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 
@@ -11,15 +9,7 @@ const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
 import { getLyrics } from './lyrics'
-import { configureVideo, hasYouTubeApiKey, searchVideo, setYouTubeApiKey } from './video'
-import {
-  configureGemini,
-  generateLyrics,
-  hasGeminiKey,
-  setGeminiKey
-} from './gemini'
-import { startTranscription, stopTranscription } from './transcription'
-import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, VideoQuery, WindowMode } from '../shared/types'
+import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, WindowMode } from '../shared/types'
 
 const DEFAULT_SETTINGS: Settings = {
   soloistUrl: 'ws://127.0.0.1:9090',
@@ -30,8 +20,6 @@ const DEFAULT_SETTINGS: Settings = {
   blur: 48,
   lyricOffsetMs: 0,
   karaokeMode: 'precise',
-  videoEnabled: true,
-  geminiEnabled: true
 }
 
 const argv = process.argv.slice(1)
@@ -56,8 +44,6 @@ let mainWindow: BrowserWindow | null = null
 let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
 let wakeLockId: number | null = null
-let rendererServer: HttpServer | null = null
-let rendererServerUrl: string | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
 function settingsFile(): string {
@@ -147,56 +133,6 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
-const MIME_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.mp3': 'audio/mpeg',
-  '.mp4': 'video/mp4'
-}
-
-/**
- * Dient den Renderer-Dateien über http://127.0.0.1:<port> aus. YouTube-Embeds
- * (Musikvideos) verweigern file://-Dokumenten den Player (Fehler 152/153);
- * mit einer echten http-Origin funktionieren sie wie im Browser.
- */
-async function startRendererServer(rendererDir: string): Promise<string> {
-  const root = rendererDir
-  const server = createServer((req, res) => {
-    void (async () => {
-      try {
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-        let pathname = decodeURIComponent(url.pathname)
-        if (pathname === '/') pathname = '/index.html'
-        const filePath = join(root, pathname)
-        if (!filePath.startsWith(root)) {
-          res.writeHead(403).end('Forbidden')
-          return
-        }
-        const data = await readFile(filePath)
-        const ext = filePath.slice(filePath.lastIndexOf('.'))
-        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' })
-        res.end(data)
-      } catch {
-        res.writeHead(404).end('Not found')
-      }
-    })()
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  rendererServer = server
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('Renderer server has no port')
-  return `http://127.0.0.1:${address.port}/`
-}
-
 function createWindow(): void {
   const target = resolveTargetDisplay()
   const bounds = target.bounds
@@ -240,8 +176,6 @@ function createWindow(): void {
   const rendererUrl = process.env['ELECTRON_RENDERER_URL']
   if (rendererUrl) {
     void mainWindow.loadURL(rendererUrl)
-  } else if (rendererServerUrl) {
-    void mainWindow.loadURL(rendererServerUrl)
   } else {
     void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
@@ -320,40 +254,6 @@ function registerIpc(): void {
   ipcMain.handle('displays:list', (): DisplayInfo[] => listDisplays())
 
   ipcMain.handle('lyrics:get', (_event, query: LyricsQuery) => getLyrics(query))
-
-  ipcMain.handle('video:get', (_event, query: VideoQuery) => searchVideo(query))
-  ipcMain.handle('video:key-status', () => ({ configured: hasYouTubeApiKey() }))
-  ipcMain.handle('video:set-key', (_event, key: string) => {
-    setYouTubeApiKey(key)
-    return { configured: hasYouTubeApiKey() }
-  })
-
-  ipcMain.handle('gemini:key-status', () => ({ configured: hasGeminiKey() }))
-  ipcMain.handle('gemini:set-key', (_event, key: string) => {
-    setGeminiKey(key)
-    return { configured: hasGeminiKey() }
-  })
-  ipcMain.handle('lyrics:ai-generate', (_event, query: LyricsQuery) => generateLyrics(query))
-  ipcMain.handle(
-    'lyrics:ai-transcribe-start',
-    async (_event, payload: { query: LyricsQuery; mode: 'transcribe' | 'align'; plainLines?: string[] }) => {
-      if (!hasGeminiKey()) return { ok: false, error: 'Kein Gemini-Key hinterlegt' }
-      try {
-        await startTranscription({
-          query: payload.query,
-          mode: payload.mode,
-          plainLines: payload.plainLines,
-          onLines: (push) => broadcast('ai:lines', push)
-        })
-        return { ok: true }
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) }
-      }
-    }
-  )
-  ipcMain.handle('lyrics:ai-transcribe-stop', async () => {
-    await stopTranscription()
-  })
 
   const soloistApiKeyPath = (): string => {
     const dataHome = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
@@ -444,15 +344,6 @@ if (!gotLock) {
       configPath: join(app.getPath('userData'), 'hub.config.json'),
       statePath: join(app.getPath('userData'), '.hub-state.json')
     })
-    configureVideo(app.getPath('userData'))
-    configureGemini(app.getPath('userData'))
-    if (!process.env['ELECTRON_RENDERER_URL']) {
-      try {
-        rendererServerUrl = await startRendererServer(join(__dirname, '../renderer'))
-      } catch (err) {
-        console.error('[partyfy] renderer server failed, falling back to file://', err)
-      }
-    }
     registerIpc()
 
     const resolved = resolveTargetDisplay()
@@ -496,7 +387,5 @@ if (!gotLock) {
       }
     }
     bridge?.stop()
-    rendererServer?.close()
-    void stopTranscription()
   })
 }
