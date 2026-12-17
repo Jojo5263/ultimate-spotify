@@ -214,6 +214,13 @@ export function pickBestVideo(
   }
 }
 
+/** Nur Cache-Lookup ohne Suche (keine Quota-Kosten). */
+export async function getCachedVideo(query: VideoQuery): Promise<VideoInfo | null> {
+  const store = await loadCache()
+  const key = videoCacheKey(query)
+  return key in store ? store[key] : null
+}
+
 async function fetchJson(url: string): Promise<unknown> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 9000)

@@ -1,13 +1,17 @@
 import type { LyricLine, LyricsQuery, LyricsResult, LyricWord } from '../shared/types'
+import { fetchAmllLyrics } from './amll.ts'
+import { fetchYouTubeCaptionLyrics } from './captions.ts'
 
 /**
  * Songtext-Beschaffung für das Karaoke-Overlay.
  *
  * Spotify Soloist (und die öffentliche Spotify Web API) stellen keine Lyrics bereit.
- * Deshalb läuft die Kette:
- *   1. LRCLIB – bevorzugt synchronisierte LRC-Zeilen (inkl. wortgenauer Zeitmarker)
- *   2. LRCLIB – ungetakteter Plain-Text, falls keine Sync-Fassung existiert
- *   3. Lyrics.ovh – ungetakteter Text als letzter Fallback
+ * Deshalb läuft die Kette (synchronisierte Quellen zuerst):
+ *   1. LRCLIB – synchronisierte LRC-Zeilen (inkl. wortgenauer Zeitmarker)
+ *   2. AMLL TTML-Datenbank – exakt per Spotify-ID, sonst per Suche (wortgenau)
+ *   3. YouTube-Untertitel zum gefundenen Musikvideo (Innertube, ohne Key)
+ *   4. LRCLIB Plain-Text, dann Lyrics.ovh als ungetaktete Fallbacks
+ * Ergänzungen (KI-Generierung/-Transkription) greifen erst danach im Renderer.
  */
 
 const USER_AGENT = 'PartyfyDisplay/1.0 (local Spotify display client)'
@@ -75,7 +79,7 @@ export function clearLyricsCache(): void {
 /* Normalisierung / Matching                                          */
 /* ------------------------------------------------------------------ */
 
-function normalizeText(input: string): string {
+export function normalizeText(input: string): string {
   return input
     .toLowerCase()
     .normalize('NFKD')
@@ -134,7 +138,7 @@ function tokenOverlap(a: string, b: string): number {
   return hits / Math.max(ta.size, tb.size)
 }
 
-function titleSimilarity(queryTitle: string, candidateTitle: string): number {
+export function titleSimilarity(queryTitle: string, candidateTitle: string): number {
   const a = normalizeText(queryTitle)
   const b = normalizeText(candidateTitle)
   if (!a || !b) return 0
@@ -164,7 +168,7 @@ function splitCandidateArtists(raw: string): string[] {
   return [...expanded]
 }
 
-function artistSimilarity(queryArtists: string[], candidateArtistRaw: string): number {
+export function artistSimilarity(queryArtists: string[], candidateArtistRaw: string): number {
   const candidateArtists = splitCandidateArtists(candidateArtistRaw)
   let best = 0
   for (const rawQuery of queryArtists) {
@@ -531,33 +535,57 @@ async function resolveLyrics(query: LyricsQuery): Promise<LyricsResult> {
     console.warn('[partyfy] LRCLIB lookup failed:', err instanceof Error ? err.message : err)
   }
 
-  if (lrclibMatch) {
-    if (lrclibMatch.instrumental) {
-      return { status: 'instrumental', synced: false, source: 'lrclib', lines: [] }
-    }
-
-    if (typeof lrclibMatch.syncedLyrics === 'string' && lrclibMatch.syncedLyrics.trim()) {
-      const parsed = parseLrc(lrclibMatch.syncedLyrics)
-      if (parsed.lines.length > 0 && !looksIncomplete(query, parsed.lines, lrclibMatch.plainLyrics)) {
-        // Zeitmarken bleiben unverändert – eine automatische Verschiebung anhand
-        // der Dauer-Differenz hat sich als unzuverlässig erwiesen (die Differenz
-        // stammt oft von Master/Outro/Metadaten, nicht von Intro-Padding).
-        // Das Feintuning übernimmt der manuelle globale Offset im Overlay.
-        return {
-          status: 'found',
-          synced: true,
-          source: 'lrclib',
-          lines: parsed.lines,
-          hasWordSync: parsed.hasWordSync || undefined
-        }
+  if (typeof lrclibMatch?.syncedLyrics === 'string' && lrclibMatch.syncedLyrics.trim()) {
+    const parsed = parseLrc(lrclibMatch.syncedLyrics)
+    if (parsed.lines.length > 0 && !looksIncomplete(query, parsed.lines, lrclibMatch.plainLyrics)) {
+      // Zeitmarken bleiben unverändert – eine automatische Verschiebung anhand
+      // der Dauer-Differenz hat sich als unzuverlässig erwiesen (die Differenz
+      // stammt oft von Master/Outro/Metadaten, nicht von Intro-Padding).
+      // Das Feintuning übernimmt der manuelle globale Offset im Overlay.
+      return {
+        status: 'found',
+        synced: true,
+        source: 'lrclib',
+        lines: parsed.lines,
+        hasWordSync: parsed.hasWordSync || undefined
       }
     }
+  }
 
-    if (typeof lrclibMatch.plainLyrics === 'string' && lrclibMatch.plainLyrics.trim()) {
-      const plain = parsePlainLyrics(lrclibMatch.plainLyrics)
-      if (plain.length > 0) {
-        return { status: 'found', synced: false, source: 'lrclib', lines: plain }
+  // AMLL TTML-Datenbank: exakt per Spotify-ID, sonst per Suche (wortgenau).
+  try {
+    const amll = await fetchAmllLyrics(query)
+    if (amll) {
+      return {
+        status: 'found',
+        synced: true,
+        source: 'amll',
+        lines: amll.lines,
+        hasWordSync: amll.hasWordSync || undefined
       }
+    }
+  } catch (err) {
+    console.warn('[partyfy] AMLL lookup failed:', err instanceof Error ? err.message : err)
+  }
+
+  if (lrclibMatch?.instrumental) {
+    return { status: 'instrumental', synced: false, source: 'lrclib', lines: [] }
+  }
+
+  // YouTube-Untertitel zum gefundenen Musikvideo (echtes Audio-Timing).
+  try {
+    const captionLines = await fetchYouTubeCaptionLyrics(query)
+    if (captionLines && captionLines.length > 0) {
+      return { status: 'found', synced: true, source: 'youtube', lines: captionLines }
+    }
+  } catch (err) {
+    console.warn('[partyfy] YouTube captions lookup failed:', err instanceof Error ? err.message : err)
+  }
+
+  if (typeof lrclibMatch?.plainLyrics === 'string' && lrclibMatch.plainLyrics.trim()) {
+    const plain = parsePlainLyrics(lrclibMatch.plainLyrics)
+    if (plain.length > 0) {
+      return { status: 'found', synced: false, source: 'lrclib', lines: plain }
     }
   }
 

@@ -25,6 +25,10 @@ function sourceLabel(source: LyricsResult['source']): string {
       return 'LRCLIB'
     case 'lyrics.ovh':
       return 'Lyrics.ovh'
+    case 'amll':
+      return 'AMLL'
+    case 'youtube':
+      return 'YouTube'
     case 'demo':
       return 'Demo'
     default:

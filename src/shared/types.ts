@@ -119,6 +119,8 @@ export type LyricsSource =
   | 'demo'
   | 'lrclib'
   | 'lyrics.ovh'
+  | 'amll'
+  | 'youtube'
   | 'gemini-generated'
   | 'gemini-transcribed'
   | 'gemini-timestamped'
