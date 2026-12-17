@@ -46,6 +46,11 @@ const api: PartyfyApi = {
     ipcRenderer.on('hub:changed', listener)
     return () => ipcRenderer.removeListener('hub:changed', listener)
   },
+  onVisualizerLevels: (cb) => {
+    const listener = (_event: unknown, levels: number[]): void => cb(levels)
+    ipcRenderer.on('visualizer:levels', listener)
+    return () => ipcRenderer.removeListener('visualizer:levels', listener)
+  },
   quit: () => ipcRenderer.send('app:quit')
 }
 

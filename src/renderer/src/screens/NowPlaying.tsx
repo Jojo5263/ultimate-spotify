@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import type { QueueEntry, TrackInfo } from '@shared/types'
 import { MainTopbar, initials } from '../components/SpotifyShell'
 import { IconMic } from '../components/Icons'
+import { VisualizerBackground } from '../components/Visualizer'
 
 type Props = {
   track: TrackInfo
@@ -14,7 +15,9 @@ type Props = {
 export function NowPlaying({ track, contextName, deviceName, onKaraoke }: Props): React.JSX.Element {
   return (
     <div className="sp-now">
-      <div className="sp-now-bg" aria-hidden />
+      <div className="sp-now-bg" aria-hidden>
+        <VisualizerBackground />
+      </div>
       <MainTopbar deviceName={deviceName} />
 
       <section className="sp-hero">

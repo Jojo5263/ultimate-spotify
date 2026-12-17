@@ -59,6 +59,8 @@ export type Settings = {
   lyricOffsetMs?: number
   /** 'precise' = Füllung folgt exakt der Position; 'line' = nur aktuelle Zeile markieren. */
   karaokeMode?: KaraokeMode
+  /** Audio-Visualizer als Hintergrund im Now-Playing- und Idle-Bildschirm. */
+  visualizerEnabled?: boolean
 }
 
 export type DisplayInfo = {
@@ -152,5 +154,6 @@ export type PartyfyApi = {
   hubSetDelay: (sink: string, ms: number) => Promise<HubStatus>
   hubSetDefault: (on: boolean) => Promise<HubStatus>
   onHubChanged: (cb: (status: HubStatus) => void) => () => void
+  onVisualizerLevels: (cb: (levels: number[]) => void) => () => void
   quit: () => void
 }

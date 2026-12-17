@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
+import { VisualizerService } from './visualizer'
 import { getLyrics } from './lyrics'
 import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, WindowMode } from '../shared/types'
 
@@ -20,6 +21,7 @@ const DEFAULT_SETTINGS: Settings = {
   blur: 48,
   lyricOffsetMs: 0,
   karaokeMode: 'precise',
+  visualizerEnabled: true
 }
 
 const argv = process.argv.slice(1)
@@ -43,6 +45,7 @@ let settings: Settings = { ...DEFAULT_SETTINGS }
 let mainWindow: BrowserWindow | null = null
 let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
+let visualizer: VisualizerService | null = null
 let wakeLockId: number | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
@@ -247,6 +250,10 @@ function registerIpc(): void {
     if (next.soloistUrl !== previous.soloistUrl) {
       bridge?.setUrl(next.soloistUrl)
     }
+    if (next.visualizerEnabled !== previous.visualizerEnabled) {
+      if (next.visualizerEnabled) void visualizer?.start()
+      else visualizer?.stop()
+    }
     broadcast('settings:changed', next)
     return next
   })
@@ -306,6 +313,8 @@ function registerIpc(): void {
   })
   ipcMain.handle('hub:set-default', async (_event, on: boolean) => {
     await requireHub().setDefault(on)
+    // Monitor-Quelle hat sich geändert – Visualizer-Capture neu aufsetzen.
+    if (effectiveSettings().visualizerEnabled !== false) void visualizer?.restart()
     return broadcastHubStatus()
   })
 
@@ -357,6 +366,11 @@ if (!gotLock) {
     bridge.on('state', (state: BridgeState) => broadcast('state:update', state))
     bridge.start()
 
+    visualizer = new VisualizerService((levels) => broadcast('visualizer:levels', levels))
+    if (effectiveSettings().visualizerEnabled !== false) {
+      void visualizer.start()
+    }
+
     try {
       wakeLockId = powerSaveBlocker.start('prevent-display-sleep')
     } catch {
@@ -387,5 +401,6 @@ if (!gotLock) {
       }
     }
     bridge?.stop()
+    visualizer?.stop()
   })
 }

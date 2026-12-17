@@ -274,6 +274,18 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
           </div>
 
           <label className="sp-checkbox-row">
+            <input
+              type="checkbox"
+              checked={draft.visualizerEnabled ?? true}
+              onChange={(e) => update('visualizerEnabled', e.target.checked)}
+            />
+            <span>
+              <b>Audio-Visualizer</b>
+              <span className="sp-field-hint">Pulsierende Balken als Hintergrund passend zur Musik (Now Playing und Idle).</span>
+            </span>
+          </label>
+
+          <label className="sp-checkbox-row">
             <input type="checkbox" checked={draft.demo} onChange={(e) => update('demo', e.target.checked)} />
             <span>
               <b>Demo-Modus</b>

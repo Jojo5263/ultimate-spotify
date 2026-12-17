@@ -4,6 +4,7 @@ import { QrPanel } from '../components/QrPanel'
 import { IconDevices, IconMusic } from '../components/Icons'
 import { fmtTime } from '../hooks/usePosition'
 import { sourceIsJam } from '../components/SpotifyShell'
+import { VisualizerBackground } from '../components/Visualizer'
 
 type Props = {
   queue: { previous: QueueEntry[]; upcoming: QueueEntry[] }
@@ -20,7 +21,9 @@ export function IdleJam({ queue, settings, deviceName, pausedTrack, pausedArtist
 
   return (
     <div className="sp-idle">
-      <div className="sp-idle-bg" aria-hidden />
+      <div className="sp-idle-bg" aria-hidden>
+        <VisualizerBackground />
+      </div>
       <MainTopbar deviceName={deviceName} />
 
       <div className="sp-idle-scroll">
