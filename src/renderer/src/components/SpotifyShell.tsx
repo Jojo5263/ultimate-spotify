@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
 import type { PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
 import {
@@ -20,7 +20,24 @@ import {
   IconVolume,
   SpotifyMark
 } from './Icons'
-import { fmtTime, usePosition } from '../hooks/usePosition'
+import { fmtTime, positionFromAnchor, usePlaybackAnchor } from '../hooks/usePosition'
+
+function formatClock(date: Date): string {
+  return date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+}
+
+/**
+ * Uhr als eigenständige Komponente: Ihr 1-s-Timer rendert nur diese eine
+ * Zeile neu, statt (wie früher über einen State in App) die ganze UI.
+ */
+export function SpClock({ className }: { className?: string }): React.JSX.Element {
+  const [text, setText] = useState(() => formatClock(new Date()))
+  useEffect(() => {
+    const id = window.setInterval(() => setText(formatClock(new Date())), 1000)
+    return () => window.clearInterval(id)
+  }, [])
+  return <span className={className}>{text}</span>
+}
 
 export function initials(name: string): string {
   return name
@@ -51,7 +68,6 @@ type ShellProps = {
   settings: Settings
   deviceName: string
   isPlaying: boolean
-  clock: string
   children: ReactNode
 }
 
@@ -62,7 +78,6 @@ export function SpotifyShell({
   settings,
   deviceName,
   isPlaying,
-  clock,
   children
 }: ShellProps): React.JSX.Element {
   const jamUrl = settings.jamUrl.trim()
@@ -196,7 +211,7 @@ export function SpotifyShell({
 
       {mode === 'now' ? <QueuePanel upcoming={queue.upcoming} /> : null}
 
-      <PlayerBar playback={playback} isPlaying={isPlaying} deviceName={deviceName} clock={clock} />
+      <PlayerBar playback={playback} isPlaying={isPlaying} deviceName={deviceName} />
 
       <div className="sp-sr-only" aria-live="polite">
         {settings.tickerText}
@@ -206,11 +221,9 @@ export function SpotifyShell({
 }
 
 export function MainTopbar({
-  deviceName,
-  clock
+  deviceName
 }: {
   deviceName: string
-  clock: string
 }): React.JSX.Element {
   return (
     <header className="sp-topbar">
@@ -222,7 +235,7 @@ export function MainTopbar({
       </div>
       <div className="sp-topbar-right">
         <span className="sp-top-hint">F1 · Einstellungen</span>
-        <span className="sp-clock">{clock}</span>
+        <SpClock className="sp-clock" />
         <span className="sp-avatar" aria-hidden>
           P
         </span>
@@ -281,16 +294,51 @@ function PlayerProgress({
   playback: PlaybackSnapshot | null
   track: TrackInfo | null
 }): React.JSX.Element {
-  const position = usePosition(playback)
+  const anchor = usePlaybackAnchor(playback)
   const duration = track?.durationMs ?? 0
-  const pct = duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0
+  const live = anchor.playing && anchor.speed > 0
+  const timeRef = useRef<HTMLSpanElement>(null)
+  const fillRef = useRef<HTMLDivElement>(null)
+  const knobRef = useRef<HTMLSpanElement>(null)
+
+  // Fortschritt direkt ins DOM schreiben (kein React-Render pro Frame).
+  useEffect(() => {
+    const apply = (): void => {
+      const position = track ? positionFromAnchor(anchor) : 0
+      const pct = duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0
+      if (timeRef.current) {
+        const text = fmtTime(position)
+        if (timeRef.current.textContent !== text) timeRef.current.textContent = text
+      }
+      if (fillRef.current) fillRef.current.style.width = `${pct.toFixed(2)}%`
+      if (knobRef.current) knobRef.current.style.left = `${pct.toFixed(2)}%`
+    }
+    apply()
+    if (!live) return
+    let raf = 0
+    let lastApply = 0
+    const tick = (now: number): void => {
+      // 20 fps reicht für den schmalen Fortschrittsbalken und spart
+      // zwei Drittel der Repaint-Arbeit gegenüber voller rAF-Rate.
+      if (now - lastApply >= 50) {
+        lastApply = now
+        apply()
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
+    raf = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(raf)
+  }, [anchor, live, track, duration])
+
+  const initial = track ? positionFromAnchor(anchor) : 0
+  const initialPct = duration > 0 ? Math.min(100, Math.max(0, (initial / duration) * 100)) : 0
 
   return (
     <div className="sp-player-progress">
-      <span className="sp-time">{fmtTime(track ? position : 0)}</span>
+      <span className="sp-time" ref={timeRef}>{fmtTime(track ? initial : 0)}</span>
       <div className="sp-progress">
-        {track ? <div className="sp-progress-fill" style={{ width: `${pct}%` }} /> : null}
-        {track ? <span className="sp-progress-knob" style={{ left: `${pct}%` }} /> : null}
+        {track ? <div className="sp-progress-fill" ref={fillRef} style={{ width: `${initialPct}%` }} /> : null}
+        {track ? <span className="sp-progress-knob" ref={knobRef} style={{ left: `${initialPct}%` }} /> : null}
       </div>
       <span className="sp-time">{fmtTime(duration)}</span>
     </div>
@@ -300,13 +348,11 @@ function PlayerProgress({
 function PlayerBar({
   playback,
   isPlaying,
-  deviceName,
-  clock
+  deviceName
 }: {
   playback: PlaybackSnapshot | null
   isPlaying: boolean
   deviceName: string
-  clock: string
 }): React.JSX.Element {
   const track = playback?.track ?? null
   const paused = Boolean(track) && !isPlaying
@@ -359,7 +405,7 @@ function PlayerBar({
         <div className="sp-volume" aria-hidden>
           <div className="sp-volume-fill" style={{ width: '70%' }} />
         </div>
-        <span className="sp-clock sp-player-clock">{clock}</span>
+        <SpClock className="sp-clock sp-player-clock" />
       </div>
     </footer>
   )

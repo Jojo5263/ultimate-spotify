@@ -9,12 +9,11 @@ type Props = {
   queue: { previous: QueueEntry[]; upcoming: QueueEntry[] }
   settings: Settings
   deviceName: string
-  clock: string
   pausedTrack?: TrackInfo | null
   pausedArtist?: string
 }
 
-export function IdleJam({ queue, settings, deviceName, clock, pausedTrack, pausedArtist }: Props): React.JSX.Element {
+export function IdleJam({ queue, settings, deviceName, pausedTrack, pausedArtist }: Props): React.JSX.Element {
   const jamUrl = settings.jamUrl.trim()
   const upcomingMode = queue.upcoming.length > 0
   const entries = (upcomingMode ? queue.upcoming : queue.previous).slice(0, 5)
@@ -22,7 +21,7 @@ export function IdleJam({ queue, settings, deviceName, clock, pausedTrack, pause
   return (
     <div className="sp-idle">
       <div className="sp-idle-bg" aria-hidden />
-      <MainTopbar deviceName={deviceName} clock={clock} />
+      <MainTopbar deviceName={deviceName} />
 
       <div className="sp-idle-scroll">
         <section className="sp-idle-hero">

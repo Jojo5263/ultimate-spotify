@@ -6,11 +6,11 @@
   "author": "Joshua",
   "private": true,
   "scripts": {
-    "dev": "electron-vite dev -- --disable-gpu --disable-dev-shm-usage",
+    "dev": "electron-vite dev -- --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist",
     "build": "electron-vite build",
-    "app": "electron . --disable-gpu --disable-dev-shm-usage",
-    "app:windowed": "electron . --disable-gpu --disable-dev-shm-usage --windowed",
-    "app:demo": "electron . --disable-gpu --disable-dev-shm-usage --demo --windowed",
+    "app": "electron . --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist",
+    "app:windowed": "electron . --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --windowed",
+    "app:demo": "electron . --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --demo --windowed",
     "hub": "node hub/cli.js",
     "test:hub": "node --test hub/test/",
     "typecheck": "tsc --noEmit"

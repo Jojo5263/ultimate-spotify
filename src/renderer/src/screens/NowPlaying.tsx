@@ -8,15 +8,14 @@ type Props = {
   contextName?: string
   queue: { previous: QueueEntry[]; upcoming: QueueEntry[] }
   deviceName: string
-  clock: string
   onKaraoke: () => void
 }
 
-export function NowPlaying({ track, contextName, deviceName, clock, onKaraoke }: Props): React.JSX.Element {
+export function NowPlaying({ track, contextName, deviceName, onKaraoke }: Props): React.JSX.Element {
   return (
     <div className="sp-now">
       <div className="sp-now-bg" aria-hidden />
-      <MainTopbar deviceName={deviceName} clock={clock} />
+      <MainTopbar deviceName={deviceName} />
 
       <section className="sp-hero">
         <AnimatePresence mode="wait">

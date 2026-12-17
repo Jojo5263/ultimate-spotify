@@ -4,14 +4,13 @@ import { IconWarning, SpotifyMark } from '../components/Icons'
 type Props = {
   soloistUrl: string
   error?: string
-  clock: string
 }
 
-export function SoloistOffline({ soloistUrl, error, clock }: Props): React.JSX.Element {
+export function SoloistOffline({ soloistUrl, error }: Props): React.JSX.Element {
   return (
     <div className="sp-center">
       <div className="sp-center-bg sp-center-bg--error" aria-hidden />
-      <MainTopbar deviceName="Party Screen" clock={clock} />
+      <MainTopbar deviceName="Party Screen" />
 
       <div className="sp-center-inner">
         <div className="sp-logo-mark">

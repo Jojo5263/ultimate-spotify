@@ -20,10 +20,6 @@ const DEMO_JAM_URL = 'https://spotify.link/partyfy-demo-jam'
 
 const EMPTY_QUEUE: { previous: QueueEntry[]; upcoming: QueueEntry[] } = { previous: [], upcoming: [] }
 
-function formatClock(date: Date): string {
-  return date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
-}
-
 export default function App(): React.JSX.Element {
   const { state, settings } = usePartyfy()
   const [showSettings, setShowSettings] = useState(false)
@@ -31,13 +27,6 @@ export default function App(): React.JSX.Element {
   const [hubOpen, setHubOpen] = useState(false)
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
-  const [clock, setClock] = useState(() => formatClock(new Date()))
-
-  useEffect(() => {
-    const id = window.setInterval(() => setClock(formatClock(new Date())), 1000)
-    return () => window.clearInterval(id)
-  }, [])
-
   useEffect(() => {
     let alive = true
     void window.partyfy.getFlags().then((f) => {
@@ -195,7 +184,7 @@ export default function App(): React.JSX.Element {
         queue={queue}
         settings={shellSettings}
         deviceName={deviceName}
-        clock={clock}
+       
         pausedTrack={pausedTrack}
         pausedArtist={pausedArtist}
       />
@@ -208,7 +197,7 @@ export default function App(): React.JSX.Element {
       <Pairing
         deviceName={state?.auth.deviceName || 'Party Screen'}
         soloistUrl={settings.soloistUrl}
-        clock={clock}
+       
       />
     )
   } else if (preview === 'offline') {
@@ -216,7 +205,7 @@ export default function App(): React.JSX.Element {
     screenKey = 'offline'
     queue = EMPTY_QUEUE
     content = (
-      <SoloistOffline soloistUrl={settings.soloistUrl} error="Verbindung abgelehnt (ECONNREFUSED)" clock={clock} />
+      <SoloistOffline soloistUrl={settings.soloistUrl} error="Verbindung abgelehnt (ECONNREFUSED)" />
     )
   } else if (demoActive) {
     deviceName = demo.auth.deviceName
@@ -233,7 +222,7 @@ export default function App(): React.JSX.Element {
           contextName={playback.contextName}
           queue={queue}
           deviceName={deviceName}
-          clock={clock}
+         
           onKaraoke={() => setKaraokeOpen(true)}
         />
       )
@@ -246,7 +235,7 @@ export default function App(): React.JSX.Element {
           queue={queue}
           settings={settings}
           deviceName={deviceName}
-          clock={clock}
+         
           pausedTrack={pausedTrack}
           pausedArtist={pausedArtist}
         />
@@ -260,12 +249,12 @@ export default function App(): React.JSX.Element {
     mode = 'offline'
     screenKey = 'offline'
     queue = EMPTY_QUEUE
-    content = <SoloistOffline soloistUrl={state.soloistUrl || settings.soloistUrl} error={state.error} clock={clock} />
+    content = <SoloistOffline soloistUrl={state.soloistUrl || settings.soloistUrl} error={state.error} />
   } else if (!state.auth.loggedIn) {
     mode = 'pairing'
     screenKey = 'pairing'
     queue = EMPTY_QUEUE
-    content = <Pairing deviceName={state.auth.deviceName} soloistUrl={state.soloistUrl} clock={clock} />
+    content = <Pairing deviceName={state.auth.deviceName} soloistUrl={state.soloistUrl} />
   } else {
     deviceName = state.auth.deviceName || 'Party Screen'
     queue = state.queue
@@ -279,7 +268,7 @@ export default function App(): React.JSX.Element {
           contextName={playback.contextName}
           queue={queue}
           deviceName={deviceName}
-          clock={clock}
+         
           onKaraoke={() => setKaraokeOpen(true)}
         />
       )
@@ -294,7 +283,7 @@ export default function App(): React.JSX.Element {
           queue={queue}
           settings={settings}
           deviceName={deviceName}
-          clock={clock}
+         
           pausedTrack={pausedTrack}
           pausedArtist={pausedArtist}
         />
@@ -311,7 +300,7 @@ export default function App(): React.JSX.Element {
         settings={shellSettings}
         deviceName={deviceName}
         isPlaying={shellPlayback?.status === 'playing'}
-        clock={clock}
+       
       >
         <AnimatePresence mode="wait" initial={false}>
           <motion.div

@@ -4,15 +4,14 @@ import { SpotifyMark } from '../components/Icons'
 type Props = {
   deviceName: string
   soloistUrl: string
-  clock: string
 }
 
-export function Pairing({ deviceName, soloistUrl, clock }: Props): React.JSX.Element {
+export function Pairing({ deviceName, soloistUrl }: Props): React.JSX.Element {
   const device = deviceName || 'Party Screen'
   return (
     <div className="sp-center">
       <div className="sp-center-bg" aria-hidden />
-      <MainTopbar deviceName={device} clock={clock} />
+      <MainTopbar deviceName={device} />
 
       <div className="sp-center-inner">
         <SpotifyMark size={72} />

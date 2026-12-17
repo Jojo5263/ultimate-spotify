@@ -118,6 +118,7 @@ export class SoloistBridge extends EventEmitter {
   private reconnectTimer: NodeJS.Timeout | null = null
   private heartbeatTimer: NodeJS.Timeout | null = null
   private reconnectDelay = 1000
+  private lastEmitAt = 0
   private closed = false
 
   public state: BridgeState
@@ -181,8 +182,47 @@ export class SoloistBridge extends EventEmitter {
   }
 
   private patch(partial: Partial<BridgeState>): void {
+    const prev = this.state
     this.state = { ...this.state, ...partial }
-    this.emitState()
+    if (this.shouldEmit(prev, this.state)) {
+      this.lastEmitAt = Date.now()
+      this.emitState()
+    }
+  }
+
+  /**
+   * Steady-State-Polls (gleicher Track/Status, Position nur interpoliert)
+   * lösen kein Full-Render im Renderer aus. Echte Änderungen (Track, Status,
+   * Seek ≥250 ms, Queue, Auth, Volume …) werden sofort emittiert; dazu ein
+   * Heartbeat alle 10 s, damit der Anker frisch bleibt.
+   */
+  private shouldEmit(prev: BridgeState, next: BridgeState): boolean {
+    if (prev.connected !== next.connected || prev.error !== next.error) return true
+    if (prev.soloistUrl !== next.soloistUrl) return true
+    const aa = prev.auth
+    const ab = next.auth
+    if (aa.loggedIn !== ab.loggedIn || aa.isActive !== ab.isActive || aa.deviceName !== ab.deviceName) return true
+    if (prev.queue !== next.queue && JSON.stringify(prev.queue) !== JSON.stringify(next.queue)) return true
+
+    const pla = prev.playback
+    const plb = next.playback
+    if (pla === plb) return Date.now() - this.lastEmitAt > 10000
+    if (!pla || !plb) return true
+    if (pla.status !== plb.status || pla.track?.uri !== plb.track?.uri) return true
+    if (
+      pla.volume !== plb.volume ||
+      pla.shuffle !== plb.shuffle ||
+      pla.repeat !== plb.repeat ||
+      pla.contextName !== plb.contextName ||
+      pla.contextUri !== plb.contextUri ||
+      pla.isActive !== plb.isActive
+    ) {
+      return true
+    }
+    const prevSpeed = pla.status === 'playing' ? pla.speed : 0
+    const extrapolated = pla.positionMs + Math.max(0, plb.timestampMs - pla.timestampMs) * prevSpeed
+    if (Math.abs(plb.positionMs - extrapolated) >= 250) return true
+    return Date.now() - this.lastEmitAt > 10000
   }
 
   private send(command: string, fields: AnyRecord = {}): void {
