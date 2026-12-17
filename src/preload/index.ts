@@ -8,6 +8,7 @@ import type {
   PartyfyApi,
   RuntimeFlags,
   Settings,
+  VoteInfo,
   WindowMode
 } from '../shared/types'
 
@@ -50,6 +51,12 @@ const api: PartyfyApi = {
     const listener = (_event: unknown, levels: number[]): void => cb(levels)
     ipcRenderer.on('visualizer:levels', listener)
     return () => ipcRenderer.removeListener('visualizer:levels', listener)
+  },
+  getVoteInfo: () => ipcRenderer.invoke('vote:get-info') as Promise<VoteInfo>,
+  onVoteChanged: (cb) => {
+    const listener = (_event: unknown, info: VoteInfo): void => cb(info)
+    ipcRenderer.on('vote:changed', listener)
+    return () => ipcRenderer.removeListener('vote:changed', listener)
   },
   quit: () => ipcRenderer.send('app:quit')
 }

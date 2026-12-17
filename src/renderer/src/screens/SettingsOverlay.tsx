@@ -353,6 +353,31 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
           </div>
 
           <label className="sp-checkbox-row">
+            <input
+              type="checkbox"
+              checked={draft.voteSkipEnabled ?? true}
+              onChange={(e) => update('voteSkipEnabled', e.target.checked)}
+            />
+            <span>
+              <b>Vote-Skip über QR-Code</b>
+              <span className="sp-field-hint">Gäste öffnen die Vote-Seite über den QR-Code und können den Song per Abstimmung überspringen.</span>
+            </span>
+          </label>
+
+          <div className="sp-field">
+            <label htmlFor="voteSkipVotes">Stimmen zum Überspringen · {draft.voteSkipVotes ?? 3}</label>
+            <input
+              id="voteSkipVotes"
+              type="range"
+              min={2}
+              max={10}
+              step={1}
+              value={draft.voteSkipVotes ?? 3}
+              onChange={(e) => update('voteSkipVotes', Number(e.target.value))}
+            />
+          </div>
+
+          <label className="sp-checkbox-row">
             <input type="checkbox" checked={draft.demo} onChange={(e) => update('demo', e.target.checked)} />
             <span>
               <b>Demo-Modus</b>

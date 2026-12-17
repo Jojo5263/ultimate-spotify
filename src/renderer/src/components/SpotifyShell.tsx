@@ -68,6 +68,8 @@ type ShellProps = {
   settings: Settings
   deviceName: string
   isPlaying: boolean
+  /** Vote-Seite-URL (LAN) – ersetzt den Jam-Link im QR-Code, wenn aktiv. */
+  voteUrl: string | null
   children: ReactNode
 }
 
@@ -78,18 +80,20 @@ export function SpotifyShell({
   settings,
   deviceName,
   isPlaying,
+  voteUrl,
   children
 }: ShellProps): React.JSX.Element {
   const jamUrl = settings.jamUrl.trim()
+  const qrUrl = voteUrl ?? jamUrl
   const [qr, setQr] = useState('')
 
   useEffect(() => {
     let alive = true
-    if (!jamUrl) {
+    if (!qrUrl) {
       setQr('')
       return
     }
-    QRCode.toDataURL(jamUrl, {
+    QRCode.toDataURL(qrUrl, {
       width: 260,
       margin: 1,
       errorCorrectionLevel: 'M',
@@ -104,7 +108,7 @@ export function SpotifyShell({
     return () => {
       alive = false
     }
-  }, [jamUrl])
+  }, [qrUrl])
 
   return (
     <div className={`sp-shell${mode === 'now' ? ' sp-shell--queue' : ''}`}>
@@ -174,7 +178,7 @@ export function SpotifyShell({
 
         <div className="sp-sidebar-bottom">
           <div className="sp-jam-card">
-            {jamUrl && qr ? (
+            {qrUrl && qr ? (
               <>
                 <img className="sp-jam-qr" src={qr} alt="Jam-QR-Code" draggable={false} />
                 <div className="sp-jam-text-wrap">
@@ -190,7 +194,7 @@ export function SpotifyShell({
                 <div className="sp-jam-text-wrap">
                   <div className="sp-jam-title">Spotify Jam</div>
                   <div className="sp-jam-text">
-                    {jamUrl ? 'QR-Code wird erstellt …' : 'Jam-Link in den Einstellungen (F1) hinterlegen.'}
+                    {qrUrl ? 'QR-Code wird erstellt …' : 'Jam-Link in den Einstellungen (F1) hinterlegen.'}
                   </div>
                 </div>
               </>
