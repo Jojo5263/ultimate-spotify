@@ -170,6 +170,16 @@ export class SoloistBridge extends EventEmitter {
     this.start()
   }
 
+  /** Nächsten Song anfordern (Auto-Fade). */
+  next(): void {
+    this.send('next')
+  }
+
+  /** Fallback, falls „next“ vom Gerät ignoriert wurde. */
+  skipNext(): void {
+    this.send('skip_next')
+  }
+
   private clearTimers(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)

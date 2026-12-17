@@ -63,6 +63,10 @@ export type Settings = {
   visualizerEnabled?: boolean
   /** Aktuelle Lyrics-Zeile direkt im Now-Playing-Hauptbildschirm anzeigen. */
   mainLyricsEnabled?: boolean
+  /** Automatischer Fade zwischen Songs (Fade-out → nächster Song → Fade-in). */
+  autoFadeEnabled?: boolean
+  /** Fade-Dauer in Sekunden (Ausblenden am Trackende). */
+  autoFadeSec?: number
 }
 
 export type DisplayInfo = {

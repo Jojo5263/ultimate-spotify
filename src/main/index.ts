@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
+import { FadeService } from './fade'
 import { VisualizerService } from './visualizer'
 import { getLyrics } from './lyrics'
 import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, WindowMode } from '../shared/types'
@@ -22,7 +23,9 @@ const DEFAULT_SETTINGS: Settings = {
   lyricOffsetMs: 0,
   karaokeMode: 'precise',
   visualizerEnabled: true,
-  mainLyricsEnabled: true
+  mainLyricsEnabled: true,
+  autoFadeEnabled: true,
+  autoFadeSec: 4
 }
 
 const argv = process.argv.slice(1)
@@ -47,6 +50,7 @@ let mainWindow: BrowserWindow | null = null
 let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
 let visualizer: VisualizerService | null = null
+let fade: FadeService | null = null
 let wakeLockId: number | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
@@ -255,6 +259,9 @@ function registerIpc(): void {
       if (next.visualizerEnabled) void visualizer?.start()
       else visualizer?.stop()
     }
+    if (next.autoFadeEnabled !== previous.autoFadeEnabled || next.autoFadeSec !== previous.autoFadeSec) {
+      fade?.configure(next.autoFadeEnabled !== false, next.autoFadeSec ?? 4)
+    }
     broadcast('settings:changed', next)
     return next
   })
@@ -372,6 +379,13 @@ if (!gotLock) {
       void visualizer.start()
     }
 
+    fade = new FadeService({
+      getState: () => bridge?.state ?? null,
+      sendNext: () => bridge?.next(),
+      sendSkipNext: () => bridge?.skipNext()
+    })
+    fade.configure(effectiveSettings().autoFadeEnabled !== false, effectiveSettings().autoFadeSec ?? 4)
+
     try {
       wakeLockId = powerSaveBlocker.start('prevent-display-sleep')
     } catch {
@@ -403,5 +417,6 @@ if (!gotLock) {
     }
     bridge?.stop()
     visualizer?.stop()
+    fade?.shutdown()
   })
 }

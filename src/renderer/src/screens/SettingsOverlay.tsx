@@ -298,6 +298,31 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
           </label>
 
           <label className="sp-checkbox-row">
+            <input
+              type="checkbox"
+              checked={draft.autoFadeEnabled ?? true}
+              onChange={(e) => update('autoFadeEnabled', e.target.checked)}
+            />
+            <span>
+              <b>Fade zwischen Songs</b>
+              <span className="sp-field-hint">Letzte Sekunden eines Songs weich ausblenden, nächsten Song sanft einblenden.</span>
+            </span>
+          </label>
+
+          <div className="sp-field">
+            <label htmlFor="autoFadeSec">Fade-Dauer · {draft.autoFadeSec ?? 4} s</label>
+            <input
+              id="autoFadeSec"
+              type="range"
+              min={2}
+              max={8}
+              step={1}
+              value={draft.autoFadeSec ?? 4}
+              onChange={(e) => update('autoFadeSec', Number(e.target.value))}
+            />
+          </div>
+
+          <label className="sp-checkbox-row">
             <input type="checkbox" checked={draft.demo} onChange={(e) => update('demo', e.target.checked)} />
             <span>
               <b>Demo-Modus</b>
