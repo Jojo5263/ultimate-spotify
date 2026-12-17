@@ -1,13 +1,7 @@
 node_modules/
-
-# Machine-local hub configuration and runtime state (never commit device names/delays)
+out/
+dist/
+*.log
+.DS_Store
 hub.config.json
 .hub-state.json
-
-# Logs
-*.log
-
-# OS / editor noise
-.DS_Store
-.idea/
-.vscode/

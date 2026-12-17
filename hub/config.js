@@ -1,26 +1,15 @@
 /**
- * Machine-local hub configuration (hub.config.json, gitignored).
+ * Machine-local hub configuration (gitignored).
  * Device names and delays differ per machine (PC vs. laptop), so they
- * deliberately live outside of version control.
+ * deliberately live outside of version control. Callers inject explicit
+ * file paths (Electron app: userData dir; CLI: XDG directories).
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-export const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-export const CONFIG_PATH = join(REPO_ROOT, 'hub.config.json')
-export const STATE_PATH = join(REPO_ROOT, '.hub-state.json')
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 
 export const MASTER_SINK_NAME = 'UltimateMaster'
 
-/**
- * Per-output configuration:
- * {
- *   "<pactl sink name>": { enabled: boolean, latencyMs: number }
- * }
- * latencyMs = measured/estimated inherent output latency (Bluetooth ~150-300ms).
- */
 export function defaultConfig() {
   return {
     masterSink: MASTER_SINK_NAME,
@@ -34,9 +23,9 @@ export function defaultLatencyForSink(sinkName) {
   return 0
 }
 
-export function loadConfig(configPath = CONFIG_PATH) {
+export function loadConfig(configPath) {
   const fallback = defaultConfig()
-  if (!existsSync(configPath)) return fallback
+  if (!configPath || !existsSync(configPath)) return fallback
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8'))
     return {
@@ -48,7 +37,8 @@ export function loadConfig(configPath = CONFIG_PATH) {
   }
 }
 
-export function saveConfig(config, configPath = CONFIG_PATH) {
+export function saveConfig(config, configPath) {
+  mkdirSync(dirname(configPath), { recursive: true })
   writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8')
 }
 

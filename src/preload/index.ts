@@ -1,0 +1,48 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  BridgeState,
+  DisplayInfo,
+  HubStatus,
+  LyricsQuery,
+  LyricsResult,
+  PartyfyApi,
+  RuntimeFlags,
+  Settings,
+  WindowMode
+} from '../shared/types'
+
+const api: PartyfyApi = {
+  getState: () => ipcRenderer.invoke('state:get') as Promise<BridgeState>,
+  getFlags: () => ipcRenderer.invoke('flags:get') as Promise<RuntimeFlags>,
+  onState: (cb) => {
+    const listener = (_event: unknown, state: BridgeState): void => cb(state)
+    ipcRenderer.on('state:update', listener)
+    return () => ipcRenderer.removeListener('state:update', listener)
+  },
+  getSettings: () => ipcRenderer.invoke('settings:get') as Promise<Settings>,
+  setSettings: (patch) => ipcRenderer.invoke('settings:set', patch) as Promise<Settings>,
+  onSettings: (cb) => {
+    const listener = (_event: unknown, settings: Settings): void => cb(settings)
+    ipcRenderer.on('settings:changed', listener)
+    return () => ipcRenderer.removeListener('settings:changed', listener)
+  },
+  getDisplays: () => ipcRenderer.invoke('displays:list') as Promise<DisplayInfo[]>,
+  setWindowMode: (mode: WindowMode) => ipcRenderer.invoke('window:set-mode', mode) as Promise<void>,
+  toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen') as Promise<boolean>,
+  getLyrics: (query: LyricsQuery) => ipcRenderer.invoke('lyrics:get', query) as Promise<LyricsResult>,
+  getHubStatus: () => ipcRenderer.invoke('hub:status') as Promise<HubStatus>,
+  hubStart: () => ipcRenderer.invoke('hub:start') as Promise<HubStatus>,
+  hubStop: () => ipcRenderer.invoke('hub:stop') as Promise<HubStatus>,
+  hubSetEnabled: (sink: string, enabled: boolean) =>
+    ipcRenderer.invoke('hub:set-enabled', sink, enabled) as Promise<HubStatus>,
+  hubSetDelay: (sink: string, ms: number) => ipcRenderer.invoke('hub:set-delay', sink, ms) as Promise<HubStatus>,
+  hubSetDefault: (on: boolean) => ipcRenderer.invoke('hub:set-default', on) as Promise<HubStatus>,
+  onHubChanged: (cb) => {
+    const listener = (_event: unknown, status: HubStatus): void => cb(status)
+    ipcRenderer.on('hub:changed', listener)
+    return () => ipcRenderer.removeListener('hub:changed', listener)
+  },
+  quit: () => ipcRenderer.send('app:quit')
+}
+
+contextBridge.exposeInMainWorld('partyfy', api)

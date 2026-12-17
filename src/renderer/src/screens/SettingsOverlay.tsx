@@ -1,0 +1,245 @@
+import { useEffect, useState } from 'react'
+import { motion } from 'framer-motion'
+import type { DisplayInfo, Settings } from '@shared/types'
+import { IconClose } from '../components/Icons'
+
+type Props = {
+  settings: Settings
+  onClose: () => void
+}
+
+export function SettingsOverlay({ settings, onClose }: Props): React.JSX.Element {
+  const [draft, setDraft] = useState<Settings>(settings)
+  const [displays, setDisplays] = useState<DisplayInfo[]>([])
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    void window.partyfy
+      .getDisplays()
+      .then((list) => {
+        if (alive) setDisplays(list)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const update = <K extends keyof Settings>(key: K, value: Settings[K]): void => {
+    setDraft((d) => ({ ...d, [key]: value }))
+  }
+
+  const save = async (): Promise<void> => {
+    if (saving) return
+    setSaving(true)
+    try {
+      const next = await window.partyfy.setSettings({
+        ...draft,
+        soloistUrl: draft.soloistUrl.trim() || 'ws://127.0.0.1:9090',
+        jamUrl: draft.jamUrl.trim(),
+        tickerText: draft.tickerText.trim(),
+        blur: Math.max(0, Math.min(100, draft.blur)),
+        lyricOffsetMs: Math.max(-10000, Math.min(10000, Math.round(draft.lyricOffsetMs ?? 0))),
+        karaokeMode: draft.karaokeMode === 'line' ? 'line' : 'precise'
+      })
+      if ((next.displayId ?? null) !== (settings.displayId ?? null)) {
+        await window.partyfy.setWindowMode({ displayId: next.displayId })
+      }
+      onClose()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <motion.div
+      className="sp-settings-backdrop"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <motion.form
+        className="sp-settings-panel"
+        initial={{ y: 16, scale: 0.98, opacity: 0 }}
+        animate={{ y: 0, scale: 1, opacity: 1 }}
+        exit={{ y: 12, scale: 0.985, opacity: 0 }}
+        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          void save()
+        }}
+      >
+        <div className="sp-settings-head">
+          <h2>Einstellungen</h2>
+          <button type="button" className="sp-icon-btn" onClick={onClose} aria-label="Schließen">
+            <IconClose width={22} height={22} />
+          </button>
+        </div>
+
+        <div className="sp-settings-grid">
+          <div className="sp-field">
+            <label htmlFor="jamUrl">Spotify-Jam-Link</label>
+            <input
+              id="jamUrl"
+              type="text"
+              autoFocus
+              spellCheck={false}
+              placeholder="https://spotify.link/… (aus Spotify → Jam teilen)"
+              value={draft.jamUrl}
+              onChange={(e) => update('jamUrl', e.target.value)}
+            />
+            <div className="sp-field-hint">
+              Wird auf dem Startbildschirm als QR-Code angezeigt. Gäste scannen ihn und landen direkt im Jam.
+            </div>
+          </div>
+
+          <div className="sp-field">
+            <label htmlFor="tickerText">Ticker</label>
+            <input
+              id="tickerText"
+              type="text"
+              placeholder="z. B. Willkommen bei Joshuas Geburtstag"
+              value={draft.tickerText}
+              onChange={(e) => update('tickerText', e.target.value)}
+            />
+            <div className="sp-field-hint">Kurzer Begrüßungstext, der im Hintergrund hinterlegt wird. Leer lassen = aus.</div>
+          </div>
+
+          <div className="sp-field-row">
+            <div className="sp-field sp-field--grow">
+              <label htmlFor="soloistUrl">Soloist WebSocket</label>
+              <input
+                id="soloistUrl"
+                type="text"
+                spellCheck={false}
+                placeholder="ws://127.0.0.1:9090"
+                value={draft.soloistUrl}
+                onChange={(e) => update('soloistUrl', e.target.value)}
+              />
+            </div>
+            <div className="sp-field sp-field--display">
+              <label htmlFor="displayId">Bildschirm</label>
+              <select
+                id="displayId"
+                value={draft.displayId === null ? '' : String(draft.displayId)}
+                onChange={(e) => update('displayId', e.target.value === '' ? null : Number(e.target.value))}
+              >
+                <option value="">Automatisch (Haupt)</option>
+                {displays.map((d) => (
+                  <option key={d.id} value={String(d.id)}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="sp-field">
+            <label htmlFor="blur">Hintergrund-Blur · {Math.round(draft.blur)} px</label>
+            <input
+              id="blur"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={draft.blur}
+              onChange={(e) => update('blur', Number(e.target.value))}
+            />
+          </div>
+
+          <div className="sp-field">
+            <label htmlFor="lyricOffsetMs">
+              Karaoke-Zeitversatz (global) · {draft.lyricOffsetMs && draft.lyricOffsetMs > 0 ? '+' : ''}
+              {((draft.lyricOffsetMs ?? 0) / 1000).toFixed(2)} s
+            </label>
+            <input
+              id="lyricOffsetMs"
+              type="range"
+              min={-10000}
+              max={10000}
+              step={50}
+              value={draft.lyricOffsetMs ?? 0}
+              onChange={(e) => update('lyricOffsetMs', Number(e.target.value))}
+            />
+            <div className="sp-field-hint">
+              Gleicht Verzögerungen durch TV-Bildverarbeitung, Bluetooth oder Soundbar aus (+ = Text früher, − = später).
+              Bleibt beim Songwechsel immer auf demselben Wert; im Karaoke-Modus per Slider oder ,/. feinjustierbar.
+            </div>
+          </div>
+
+          <div className="sp-field">
+            <label>Karaoke-Modus</label>
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Karaoke-Modus">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={(draft.karaokeMode ?? 'precise') === 'precise'}
+                className={(draft.karaokeMode ?? 'precise') === 'precise' ? 'is-active' : ''}
+                onClick={() => update('karaokeMode', 'precise')}
+              >
+                Genau
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={draft.karaokeMode === 'line'}
+                className={draft.karaokeMode === 'line' ? 'is-active' : ''}
+                onClick={() => update('karaokeMode', 'line')}
+              >
+                Nur Zeile
+              </button>
+            </div>
+            <div className="sp-field-hint">
+              Genau: Die Füllung folgt der exakten Position (Wort für Wort). Zeilenmodus: Es wird einfach nur die
+              aktuelle Zeile komplett markiert.
+            </div>
+          </div>
+
+          <label className="sp-checkbox-row">
+            <input type="checkbox" checked={draft.demo} onChange={(e) => update('demo', e.target.checked)} />
+            <span>
+              <b>Demo-Modus</b>
+              <span className="sp-field-hint">Simulierte Wiedergabe mit Beispiel-Tracks – zeigt den Look ohne Spotify-Gerät.</span>
+            </span>
+          </label>
+        </div>
+
+        <div className="sp-settings-actions">
+          <div className="sp-settings-shortcuts">
+            <span>
+              <kbd>K</kbd> Karaoke
+            </span>
+            <span>
+              <kbd>H</kbd> Audio-Hub
+            </span>
+            <span>
+              <kbd>,</kbd> <kbd>.</kbd> Lyrics-Offset
+            </span>
+            <span>
+              <kbd>F1</kbd> Einstellungen
+            </span>
+            <span>
+              <kbd>F11</kbd> Vollbild
+            </span>
+            <span>
+              <kbd>Strg</kbd> + <kbd>Shift</kbd> + <kbd>Q</kbd> Beenden
+            </span>
+          </div>
+          <div className="sp-settings-buttons">
+            <button type="button" className="sp-btn sp-btn--ghost" onClick={onClose}>
+              Abbrechen
+            </button>
+            <button type="submit" className="sp-btn sp-btn--primary" disabled={saving}>
+              {saving ? 'Speichert …' : 'Speichern'}
+            </button>
+          </div>
+        </div>
+      </motion.form>
+    </motion.div>
+  )
+}

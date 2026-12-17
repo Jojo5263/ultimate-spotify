@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { computeDelays, defaultConfig, defaultLatencyForSink } from '../src/config.js'
-import { parseSinksShort } from '../src/pipewire.js'
+import { computeDelays, defaultConfig, defaultLatencyForSink } from '../config.js'
+import { parseSinksShort } from '../pipewire.js'
 
 describe('computeDelays', () => {
   test('no outputs -> empty', () => {

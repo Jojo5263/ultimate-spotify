@@ -1,25 +1,36 @@
 {
-  "name": "ultimate-spotify",
-  "version": "0.1.0",
-  "description": "Ultimate Spotify — multimedia hub: one audio source, synchronously on every output (wired + Bluetooth)",
+  "name": "partyfy-display",
+  "version": "1.0.0",
+  "description": "Ultimate Spotify — Spotify TV display (Soloist/Jam, karaoke) + synchronized multi-output audio hub",
+  "main": "./out/main/index.js",
+  "author": "Joshua",
   "private": true,
-  "type": "module",
-  "bin": {
-    "ultimate-hub": "./src/cli.js"
-  },
   "scripts": {
-    "test": "node --test test/",
-    "start": "node src/cli.js"
+    "dev": "electron-vite dev -- --disable-gpu --disable-dev-shm-usage",
+    "build": "electron-vite build",
+    "app": "electron . --disable-gpu --disable-dev-shm-usage",
+    "app:windowed": "electron . --disable-gpu --disable-dev-shm-usage --windowed",
+    "app:demo": "electron . --disable-gpu --disable-dev-shm-usage --demo --windowed",
+    "hub": "node hub/cli.js",
+    "test:hub": "node --test hub/test/",
+    "typecheck": "tsc --noEmit"
   },
-  "engines": {
-    "node": ">=18"
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
   },
-  "keywords": [
-    "pipewire",
-    "bluetooth",
-    "dolby",
-    "multiroom",
-    "audio-routing"
-  ],
-  "license": "UNLICENSED"
+  "dependencies": {
+    "@fontsource-variable/figtree": "^5.3.1",
+    "framer-motion": "^15.0.3",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
 }

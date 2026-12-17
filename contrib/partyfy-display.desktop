@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Partyfy Display
+Comment=Neon-Party-Display für Spotify Soloist / Spotify Jam
+Exec=/home/joshua/partyfy-display/scripts/start-display.sh
+Terminal=false
+X-GNOME-Autostart-enabled=true
