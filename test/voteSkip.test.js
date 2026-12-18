@@ -182,7 +182,7 @@ describe('handleTrackChange (external skip rollback)', () => {
       prevDurationMs: 200000,
       prevPositionMs: 60000
     })
-    assert.deepEqual(result.rollback, { trackId: 'track-a', positionMs: 60000, sameTrack: false })
+    assert.deepEqual(result.rollback, { trackId: 'track-a', positionMs: 60000, fromTrackId: 'track-b' })
   })
 
   test('natural end does not roll back', () => {
@@ -235,7 +235,7 @@ describe('handleTrackChange (external skip rollback)', () => {
     assert.equal(second.rollback, null)
   })
 
-  test('same-track external restart rolls back via seek position', () => {
+  test('seek-back within same track never rolls back', () => {
     const { manager } = makeManager()
     const result = manager.handleTrackChange({
       newTrackId: 'track-a',
@@ -244,7 +244,7 @@ describe('handleTrackChange (external skip rollback)', () => {
       prevDurationMs: 200000,
       prevPositionMs: 90000
     })
-    assert.deepEqual(result.rollback, { trackId: 'track-a', positionMs: 90000, sameTrack: true })
+    assert.equal(result.rollback, null)
   })
 
   test('internal skip (status skipping) never rolls back', async () => {

@@ -331,16 +331,37 @@ async function skipToNextAndWait(): Promise<void> {
   throw new Error('skip-timeout')
 }
 
-type RollbackInstructionLike = { trackId: string; positionMs: number; sameTrack: boolean }
+type RollbackInstructionLike = { trackId: string; positionMs: number; fromTrackId: string }
 
 /**
  * Rollback eines externen Skips ohne hörbare Störung: Stream stumm schalten,
  * zum vorherigen Song/Position zurück, Pegel sanft wiederherstellen.
  */
+async function sinkNameForStream(streamId: number): Promise<string | null> {
+  try {
+    const inputs = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
+    const block = inputs
+      .split(/\n(?=Sink Input #)/)
+      .find((b) => b.startsWith(`Sink Input #${streamId}`))
+    const sinkIdx = block?.match(/Sink: (\d+)/)?.[1]
+    if (!sinkIdx) return null
+    const sinks = (await execFileAsync('pactl', ['list', 'sinks', 'short'])).stdout
+    for (const line of sinks.split('\n')) {
+      const parts = line.trim().split(/\s+/)
+      if (parts[0] === sinkIdx) return parts[1] ?? null
+    }
+  } catch {
+    // ignorieren
+  }
+  return null
+}
+
 async function executeRollback(instr: RollbackInstructionLike): Promise<void> {
   if (!bridge) return
   const streamId = await findSpotifyStreamId()
   const prevFraction = streamId !== null ? await getStreamVolumeFraction(streamId) : null
+
+  // 1) Falschen Song sofort stumm schalten.
   if (streamId !== null) await setStreamVolumeFraction(streamId, 0)
 
   const waitFor = async (pred: () => boolean, timeoutMs: number): Promise<boolean> => {
@@ -352,26 +373,38 @@ async function executeRollback(instr: RollbackInstructionLike): Promise<void> {
     return pred()
   }
   const atTrack = (): boolean => bridge?.state.playback?.track?.uri === instr.trackId
+  const landedNearTarget = (): boolean => {
+    const pb = bridge?.state.playback
+    if (!pb || pb.track?.uri !== instr.trackId) return false
+    const speed = pb.status === 'playing' ? pb.speed : 0
+    const est = pb.positionMs + Math.max(0, Date.now() - pb.timestampMs) * speed
+    return est >= instr.positionMs - 400
+  }
 
   try {
-    if (!instr.sameTrack) {
-      bridge.prev()
-      const viaPrev = await waitFor(atTrack, 1800)
-      if (!viaPrev) {
-        bridge.playUri(instr.trackId)
-        await waitFor(atTrack, 2500)
-      }
+    bridge.prev()
+    const viaPrev = await waitFor(atTrack, 1800)
+    if (!viaPrev) {
+      bridge.playUri(instr.trackId)
+      await waitFor(atTrack, 2500)
+    }
+    // Hat sich der Track inzwischen schon wieder geändert, abbrechen statt
+    // in einen dritten Zustand zu seeken.
+    const cur = bridge.state.playback?.track?.uri ?? ''
+    if (cur && cur !== instr.trackId && cur !== instr.fromTrackId) {
+      return
     }
     bridge.seek(instr.positionMs)
-    await waitFor(atTrack, 2500)
+    await waitFor(landedNearTarget, 2500)
     bridge.markLastHistoryReverted(instr.trackId)
   } catch {
-    // Best-Effort – Fehler nicht weiterreichen.
+    // Best-Effort.
   } finally {
+    // 2) Pegel erst zurückfahren, wenn die Zielposition erreicht ist.
     if (streamId !== null && prevFraction !== null) {
-      const steps = 7
-      for (let i = 1; i <= steps; i += 1) {
-        await setStreamVolumeFraction(streamId, (prevFraction * i) / steps)
+      const steps = 8
+      for (let step = 1; step <= steps; step += 1) {
+        await setStreamVolumeFraction(streamId, (prevFraction * step) / steps)
         await new Promise((resolve) => setTimeout(resolve, 30))
       }
     }
@@ -597,12 +630,12 @@ if (!gotLock) {
     voteManager.configure(voteSettingsFrom(effectiveSettings()))
     voteManager.subscribe((snapshot) => broadcast('vote:changed', snapshot))
     {
-      // Trackwechsel-Erkennung per Poll (500 ms) auf dem frischen Bridge-State –
-      // unabhängig von der gedrosselten State-Emission an den Renderer.
+      // Trackwechsel-Erkennung: sofort per Bridge-Event (niedrige Latenz fürs
+      // Stummschalten) + 500-ms-Poll als Rückfall auf dem frischen Bridge-State.
       let lastVoteUri = ''
       let lastVotePos = 0
       let lastVoteDur = 0
-      const pollVoteTrack = (): void => {
+      const handlePossibleChange = (): void => {
         const pb = bridge?.state.playback
         if (!pb?.track?.uri) return
         const speed = pb.status === 'playing' ? pb.speed : 0
@@ -622,8 +655,9 @@ if (!gotLock) {
         lastVotePos = posEst
         lastVoteDur = pb.track.durationMs ?? 0
       }
-      pollVoteTrack()
-      votePollTimer = setInterval(pollVoteTrack, 500)
+      bridge.on('state', () => handlePossibleChange())
+      handlePossibleChange()
+      votePollTimer = setInterval(handlePossibleChange, 500)
     }
 
     fade = new FadeService({

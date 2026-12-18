@@ -65,7 +65,8 @@ export type VoteActionResult = {
 export type RollbackInstruction = {
   trackId: string
   positionMs: number
-  sameTrack: boolean
+  /** Der fälschlich gestartete Track (für Abbruch-/Sync-Prüfungen). */
+  fromTrackId: string
 }
 
 export type TrackChangeResult = {
@@ -292,7 +293,13 @@ export class VoteSkipManager {
     const played = args.prevPlayedMs
     const natural =
       duration > 0 && (played >= duration * 0.9 || duration - played <= 8000)
-    const external = !natural && played >= 3000 && inst.trackId === args.prevTrackId
+    // Nur echte Trackwechsel sind externe Skips – ein Seek zurück im selben
+    // Song ist eine legitime Nutzeraktion und wird nie zurückgerollt.
+    const external =
+      !natural &&
+      played >= 3000 &&
+      inst.trackId === args.prevTrackId &&
+      inst.trackId !== args.newTrackId
 
     const recentlyRolledBack =
       this.lastRollback !== null &&
@@ -317,7 +324,7 @@ export class VoteSkipManager {
     const rollback: RollbackInstruction = {
       trackId: inst.trackId,
       positionMs: Math.max(0, Math.round(args.prevPositionMs)),
-      sameTrack: inst.trackId === args.newTrackId
+      fromTrackId: args.newTrackId
     }
     // Instanz für den (fälschlich gestarteten) neuen Track anlegen; das
     // Zurückrollen selbst spielt der Aufrufer (Main) stumm über die Bühne.
