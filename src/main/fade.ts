@@ -46,6 +46,47 @@ export type FadeMode = 'soft' | 'dj'
 
 type Phase = 'idle' | 'fading-out' | 'fading-in'
 
+/** Findet die Sink-Input-ID des Spotify-Streams (für Fade + Rollback-Mute). */
+export async function findSpotifyStreamId(): Promise<number | null> {
+  try {
+    const out = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
+    for (const block of out.split(/\n(?=Sink Input #)/)) {
+      const id = block.match(/^Sink Input #(\d+)/)?.[1]
+      if (!id) continue
+      if (/node\.name = "spotify"/.test(block) || /application\.name = "Spotify"/.test(block)) {
+        return Number(id)
+      }
+    }
+  } catch {
+    // pactl nicht verfügbar
+  }
+  return null
+}
+
+export async function getStreamVolumeFraction(streamId: number): Promise<number | null> {
+  try {
+    const out = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
+    for (const block of out.split(/\n(?=Sink Input #)/)) {
+      const id = block.match(/^Sink Input #(\d+)/)?.[1]
+      if (Number(id) !== streamId) continue
+      const match = block.match(/Volume:.*?(\d+)\s*\//s)
+      return match ? Number(match[1]) / 65536 : null
+    }
+  } catch {
+    // ignorieren
+  }
+  return null
+}
+
+export async function setStreamVolumeFraction(streamId: number, fraction: number): Promise<void> {
+  const raw = Math.max(0, Math.min(65536, Math.round(65536 * fraction)))
+  try {
+    await execFileAsync('pactl', ['set-sink-input-volume', String(streamId), String(raw)])
+  } catch {
+    // Stream kann zwischenzeitlich verschwunden sein.
+  }
+}
+
 export class FadeService {
   private enabled = false
   private fadeMs = 4000
@@ -117,47 +158,15 @@ export class FadeService {
     return pb.positionMs + Math.max(0, Date.now() - pb.timestampMs) * speed
   }
 
-  private async findSoloistStream(): Promise<number | null> {
-    try {
-      const out = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
-      for (const block of out.split(/\n(?=Sink Input #)/)) {
-        const id = block.match(/^Sink Input #(\d+)/)?.[1]
-        if (!id) continue
-        if (/node\.name = "spotify"/.test(block) || /application\.name = "Spotify"/.test(block)) {
-          return Number(id)
-        }
-      }
-    } catch {
-      // pactl nicht verfügbar – Fade einfach nicht auslösen
-    }
-    return null
-  }
 
   private async getStreamFraction(streamId: number): Promise<number | null> {
-    try {
-      const out = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
-      for (const block of out.split(/\n(?=Sink Input #)/)) {
-        const id = block.match(/^Sink Input #(\d+)/)?.[1]
-        if (Number(id) !== streamId) continue
-        const match = block.match(/Volume:.*?(\d+)\s*\//s)
-        if (!match) return null
-        return Number(match[1]) / 65536
-      }
-      return null
-    } catch {
-      return null
-    }
+    return getStreamVolumeFraction(streamId)
   }
 
   private async applyVolume(fraction: number): Promise<void> {
     if (this.streamId === null) return
     this.expectedFraction = fraction
-    const raw = Math.max(0, Math.min(65536, Math.round(65536 * fraction)))
-    try {
-      await execFileAsync('pactl', ['set-sink-input-volume', String(this.streamId), String(raw)])
-    } catch {
-      // Stream kann zwischenzeitlich verschwunden sein – nächster Tick entscheidet.
-    }
+    await setStreamVolumeFraction(this.streamId, fraction)
   }
 
   /** Manueller Eingriff des Nutzers erkennen (Pegel != Sollpegel). */
@@ -237,7 +246,7 @@ export class FadeService {
       (state.queue?.upcoming.length ?? 0) > 0 || pb.repeat === 'context' || pb.repeat === 'track'
     if (!hasNext) return
 
-    const streamId = await this.findSoloistStream()
+    const streamId = await findSpotifyStreamId()
     if (streamId === null) return
     const current = await this.getStreamFraction(streamId)
     if (current === null) return

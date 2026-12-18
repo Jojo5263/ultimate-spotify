@@ -171,6 +171,127 @@ describe('host skip', () => {
   })
 })
 
+describe('handleTrackChange (external skip rollback)', () => {
+  test('external early skip yields rollback instruction to previous position', () => {
+    const { manager, instanceId } = makeManager()
+    void instanceId
+    const result = manager.handleTrackChange({
+      newTrackId: 'track-b',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 60000,
+      prevDurationMs: 200000,
+      prevPositionMs: 60000
+    })
+    assert.deepEqual(result.rollback, { trackId: 'track-a', positionMs: 60000, sameTrack: false })
+  })
+
+  test('natural end does not roll back', () => {
+    const { manager } = makeManager()
+    const result = manager.handleTrackChange({
+      newTrackId: 'track-b',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 199000,
+      prevDurationMs: 200000,
+      prevPositionMs: 199000
+    })
+    assert.equal(result.rollback, null)
+  })
+
+  test('guard disabled accepts external skips', () => {
+    const { manager } = makeManager()
+    manager.configure({ jamSkipGuardEnabled: false })
+    const result = manager.handleTrackChange({
+      newTrackId: 'track-b',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 60000,
+      prevDurationMs: 200000,
+      prevPositionMs: 60000
+    })
+    assert.equal(result.rollback, null)
+  })
+
+  test('second external skip of the restored track is accepted (no ping-pong)', () => {
+    const { manager } = makeManager()
+    const first = manager.handleTrackChange({
+      newTrackId: 'track-b',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 60000,
+      prevDurationMs: 200000,
+      prevPositionMs: 60000
+    })
+    assert.ok(first.rollback)
+    // Zurückgerollt: track-a läuft wieder (neue Instanz). Erneuter externer
+    // Skip desselben Durchlaufs darf nicht erneut zurückrollen. Dafür zur
+    // gleichen Instanz zurückkehren simulieren: Manager verwirft die
+    // erste Instanz – der Nachweis läuft über die undone-Menge intern;
+    // praktisch: Rollback von track-b (kurz gespielt) greift nie (played<3s).
+    const second = manager.handleTrackChange({
+      newTrackId: 'track-c',
+      prevTrackId: 'track-b',
+      prevPlayedMs: 1000,
+      prevDurationMs: 180000,
+      prevPositionMs: 1000
+    })
+    assert.equal(second.rollback, null)
+  })
+
+  test('same-track external restart rolls back via seek position', () => {
+    const { manager } = makeManager()
+    const result = manager.handleTrackChange({
+      newTrackId: 'track-a',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 90000,
+      prevDurationMs: 200000,
+      prevPositionMs: 90000
+    })
+    assert.deepEqual(result.rollback, { trackId: 'track-a', positionMs: 90000, sameTrack: true })
+  })
+
+  test('internal skip (status skipping) never rolls back', async () => {
+    const { manager, instanceId } = makeManager()
+    // Host-Skip auslösen (Status wird synchron 'skipping').
+    manager.forceSkipByHost({ playbackInstanceId: instanceId })
+    const result = manager.handleTrackChange({
+      newTrackId: 'track-b',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 60000,
+      prevDurationMs: 200000,
+      prevPositionMs: 60000
+    })
+    assert.equal(result.rollback, null)
+    void Promise.resolve()
+  })
+  test('restored track skipped again within guard window is accepted', () => {
+    const { manager } = makeManager()
+    const first = manager.handleTrackChange({
+      newTrackId: 'track-b',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 60000,
+      prevDurationMs: 200000,
+      prevPositionMs: 60000
+    })
+    assert.ok(first.rollback)
+    // Wiederherstellung landet (track-b nur kurz gespielt -> kein Rollback)
+    const restored = manager.handleTrackChange({
+      newTrackId: 'track-a',
+      prevTrackId: 'track-b',
+      prevPlayedMs: 1000,
+      prevDurationMs: 180000,
+      prevPositionMs: 1000
+    })
+    assert.equal(restored.rollback, null)
+    // Erneuter externer Skip von track-a im selben Zeitfenster: akzeptieren.
+    const second = manager.handleTrackChange({
+      newTrackId: 'track-b',
+      prevTrackId: 'track-a',
+      prevPlayedMs: 65000,
+      prevDurationMs: 200000,
+      prevPositionMs: 65000
+    })
+    assert.equal(second.rollback, null)
+  })
+})
+
 describe('race protection', () => {
   test('final vote + host skip in same tick trigger skipToNext exactly once', async () => {
     const { manager, calls, instanceId, clock } = makeManager()

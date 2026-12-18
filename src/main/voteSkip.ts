@@ -26,6 +26,8 @@ export type VoteSkipSettings = {
   allowWithdraw: boolean
   hostSkipEnabled: boolean
   hostProtection: 'none' | 'pin'
+  /** Externe Skips (z. B. aus Spotify Jam) zurückrollen statt akzeptieren. */
+  jamSkipGuardEnabled: boolean
 }
 
 export const DEFAULT_VOTE_SETTINGS: VoteSkipSettings = {
@@ -38,7 +40,8 @@ export const DEFAULT_VOTE_SETTINGS: VoteSkipSettings = {
   activeUserTtlMs: 12 * 60 * 1000,
   allowWithdraw: true,
   hostSkipEnabled: true,
-  hostProtection: 'none'
+  hostProtection: 'none',
+  jamSkipGuardEnabled: true
 }
 
 export type VoteSnapshot = {
@@ -56,6 +59,17 @@ export type VoteSnapshot = {
 export type VoteActionResult = {
   ok: boolean
   error?: string
+  snapshot: VoteSnapshot
+}
+
+export type RollbackInstruction = {
+  trackId: string
+  positionMs: number
+  sameTrack: boolean
+}
+
+export type TrackChangeResult = {
+  rollback: RollbackInstruction | null
   snapshot: VoteSnapshot
 }
 
@@ -79,6 +93,10 @@ export class VoteSkipManager {
   private readonly listeners = new Set<(snapshot: VoteSnapshot) => void>()
   private hostUnlockedUntil = 0
   private lastError: string | undefined
+  /** Instanzen, für die schon einmal zurückgerollt wurde (nur 1× pro Durchlauf). */
+  private readonly undoneInstances = new Set<string>()
+  /** Letzter Rollback (Track + Zeitpunkt) gegen Ping-Pong nach Wiederherstellung. */
+  private lastRollback: { trackId: string; at: number } | null = null
 
   private readonly skipToNext: () => Promise<void>
   private readonly now: () => number
@@ -247,6 +265,64 @@ export class VoteSkipManager {
     const inst = this.instance
     if (!inst || inst.status !== 'voting') return false
     return this.triggerSkip(null)
+  }
+
+  /**
+   * Zentraler Trackwechsel-Einstieg (wird vom Main-Prozess bei jedem
+   * erkannten Wechsel gefüttert). Klassifiziert das Ende des vorigen
+   * Durchlaufs und liefert ggf. eine Rollback-Anweisung für externe
+   * (d. h. nicht über diese App ausgelöste) Skips.
+   */
+  handleTrackChange(args: {
+    newTrackId: string
+    prevTrackId: string | null
+    prevPlayedMs: number
+    prevDurationMs: number
+    prevPositionMs: number
+  }): TrackChangeResult {
+    const inst = this.instance
+
+    // Intern ausgelöst (Vote/Host/Fade) oder noch keine Instanz: normal rotieren.
+    if (!inst || inst.status !== 'voting') {
+      this.onTrackStarted(args.newTrackId)
+      return { rollback: null, snapshot: this.getSnapshot() }
+    }
+
+    const duration = args.prevDurationMs
+    const played = args.prevPlayedMs
+    const natural =
+      duration > 0 && (played >= duration * 0.9 || duration - played <= 8000)
+    const external = !natural && played >= 3000 && inst.trackId === args.prevTrackId
+
+    const recentlyRolledBack =
+      this.lastRollback !== null &&
+      this.lastRollback.trackId === inst.trackId &&
+      this.now() - this.lastRollback.at < 120000
+    if (
+      !this.settings.jamSkipGuardEnabled ||
+      !external ||
+      this.undoneInstances.has(inst.id) ||
+      recentlyRolledBack
+    ) {
+      this.onTrackStarted(args.newTrackId)
+      return { rollback: null, snapshot: this.getSnapshot() }
+    }
+
+    this.undoneInstances.add(inst.id)
+    this.lastRollback = { trackId: inst.trackId, at: this.now() }
+    if (this.undoneInstances.size > 200) {
+      const oldest = this.undoneInstances.values().next().value
+      if (oldest) this.undoneInstances.delete(oldest)
+    }
+    const rollback: RollbackInstruction = {
+      trackId: inst.trackId,
+      positionMs: Math.max(0, Math.round(args.prevPositionMs)),
+      sameTrack: inst.trackId === args.newTrackId
+    }
+    // Instanz für den (fälschlich gestarteten) neuen Track anlegen; das
+    // Zurückrollen selbst spielt der Aufrufer (Main) stumm über die Bühne.
+    this.onTrackStarted(args.newTrackId)
+    return { rollback, snapshot: this.getSnapshot() }
   }
 
   private async triggerSkip(reason: 'vote' | 'host' | null): Promise<boolean> {

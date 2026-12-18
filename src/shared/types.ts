@@ -44,6 +44,8 @@ export type TrackHistoryEntry = {
   playedMs: number
   /** Vorzeitig übersprungen (nicht natürlich zu Ende gespielt). */
   skipped: boolean
+  /** Durch Rollback (externer Skip) wiederhergestellt. */
+  reverted?: boolean
   origin: HistoryOrigin
   /** Epoch-ms, wann der Song (beobachtet) in die Queue kam – falls bekannt. */
   queuedAt?: number
@@ -104,6 +106,8 @@ export type Settings = {
   hostUnlockTtlMin?: number
   /** 'soft' = sanftes Aus-/Einblenden; 'dj' = langes Outro + harter Cut-in. */
   autoFadeMode?: AutoFadeMode
+  /** Externe Skips (z. B. aus Spotify Jam) automatisch zurückrollen. */
+  jamSkipGuardEnabled?: boolean
 }
 
 export type AutoFadeMode = 'soft' | 'dj'

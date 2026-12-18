@@ -272,6 +272,30 @@ export class SoloistBridge extends EventEmitter {
     this.send('next')
   }
 
+  /** Vorigen Song anfordern (Rollback externer Skips). */
+  prev(): void {
+    this.send('prev')
+  }
+
+  /** An eine bestimmte Position springen (position_ms). */
+  seek(positionMs: number): void {
+    this.send('seek', { position_ms: Math.max(0, Math.round(positionMs)) })
+  }
+
+  /** Konkreten Track spielen (Rollback-Fallback, falls prev abweicht). */
+  playUri(uri: string): void {
+    this.send('play', { uri })
+  }
+
+  /** Zuletzt abgeschlossenen History-Eintrag nach erfolgreichem Rollback korrigieren. */
+  markLastHistoryReverted(uri: string): void {
+    const first = this.history[0]
+    if (!first || first.uri !== uri || !first.skipped) return
+    this.history = [{ ...first, skipped: false, reverted: true }, ...this.history.slice(1)]
+    this.saveHistory()
+    this.patch({ history: this.history })
+  }
+
   /** Fallback, falls „next“ vom Gerät ignoriert wurde. */
   skipNext(): void {
     this.send('skip_next')

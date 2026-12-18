@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
-import { FadeService } from './fade'
+import { FadeService, findSpotifyStreamId, getStreamVolumeFraction, setStreamVolumeFraction } from './fade'
 import { VoteSkipManager, type VoteSkipSettings } from './voteSkip'
 import { randomBytes, scryptSync, timingSafeEqual } from 'crypto'
 import { VisualizerService } from './visualizer'
@@ -46,6 +46,7 @@ const DEFAULT_SETTINGS: Settings = {
   autoFadeSec: 4,
   autoFadeMode: 'soft',
   voteSkipEnabled: true,
+  jamSkipGuardEnabled: true,
   voteMode: 'fixed',
   voteFixedThreshold: 3,
   voteRatio: 0.5,
@@ -81,6 +82,7 @@ let hub: HubController | null = null
 let visualizer: VisualizerService | null = null
 let fade: FadeService | null = null
 let voteManager: VoteSkipManager | null = null
+let votePollTimer: NodeJS.Timeout | null = null
 let wakeLockId: number | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
@@ -268,7 +270,8 @@ function voteSettingsFrom(s: Settings): Partial<VoteSkipSettings> {
     minVotes: s.voteMinVotes ?? 1,
     allowWithdraw: s.voteAllowWithdraw !== false,
     hostSkipEnabled: s.hostSkipEnabled !== false,
-    hostProtection: s.hostProtection === 'pin' ? 'pin' : 'none'
+    hostProtection: s.hostProtection === 'pin' ? 'pin' : 'none',
+    jamSkipGuardEnabled: s.jamSkipGuardEnabled !== false
   }
 }
 
@@ -328,6 +331,53 @@ async function skipToNextAndWait(): Promise<void> {
   throw new Error('skip-timeout')
 }
 
+type RollbackInstructionLike = { trackId: string; positionMs: number; sameTrack: boolean }
+
+/**
+ * Rollback eines externen Skips ohne hörbare Störung: Stream stumm schalten,
+ * zum vorherigen Song/Position zurück, Pegel sanft wiederherstellen.
+ */
+async function executeRollback(instr: RollbackInstructionLike): Promise<void> {
+  if (!bridge) return
+  const streamId = await findSpotifyStreamId()
+  const prevFraction = streamId !== null ? await getStreamVolumeFraction(streamId) : null
+  if (streamId !== null) await setStreamVolumeFraction(streamId, 0)
+
+  const waitFor = async (pred: () => boolean, timeoutMs: number): Promise<boolean> => {
+    const started = Date.now()
+    while (Date.now() - started < timeoutMs) {
+      if (pred()) return true
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    return pred()
+  }
+  const atTrack = (): boolean => bridge?.state.playback?.track?.uri === instr.trackId
+
+  try {
+    if (!instr.sameTrack) {
+      bridge.prev()
+      const viaPrev = await waitFor(atTrack, 1800)
+      if (!viaPrev) {
+        bridge.playUri(instr.trackId)
+        await waitFor(atTrack, 2500)
+      }
+    }
+    bridge.seek(instr.positionMs)
+    await waitFor(atTrack, 2500)
+    bridge.markLastHistoryReverted(instr.trackId)
+  } catch {
+    // Best-Effort – Fehler nicht weiterreichen.
+  } finally {
+    if (streamId !== null && prevFraction !== null) {
+      const steps = 7
+      for (let i = 1; i <= steps; i += 1) {
+        await setStreamVolumeFraction(streamId, (prevFraction * i) / steps)
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      }
+    }
+  }
+}
+
 function registerIpc(): void {
   ipcMain.handle('state:get', (): BridgeState => {    return bridge?.state ?? {
       connected: false,
@@ -374,7 +424,8 @@ function registerIpc(): void {
       next.voteMinVotes !== previous.voteMinVotes ||
       next.voteAllowWithdraw !== previous.voteAllowWithdraw ||
       next.hostSkipEnabled !== previous.hostSkipEnabled ||
-      next.hostProtection !== previous.hostProtection
+      next.hostProtection !== previous.hostProtection ||
+      next.jamSkipGuardEnabled !== previous.jamSkipGuardEnabled
     if (voteFieldsChanged) {
       voteManager?.configure(voteSettingsFrom(next))
     }
@@ -546,19 +597,33 @@ if (!gotLock) {
     voteManager.configure(voteSettingsFrom(effectiveSettings()))
     voteManager.subscribe((snapshot) => broadcast('vote:changed', snapshot))
     {
+      // Trackwechsel-Erkennung per Poll (500 ms) auf dem frischen Bridge-State –
+      // unabhängig von der gedrosselten State-Emission an den Renderer.
       let lastVoteUri = ''
       let lastVotePos = 0
-      bridge.on('state', (state: BridgeState) => {
-        const pb = state.playback
+      let lastVoteDur = 0
+      const pollVoteTrack = (): void => {
+        const pb = bridge?.state.playback
         if (!pb?.track?.uri) return
         const speed = pb.status === 'playing' ? pb.speed : 0
         const posEst = pb.positionMs + Math.max(0, Date.now() - pb.timestampMs) * speed
-        if (pb.track.uri !== lastVoteUri || lastVotePos - posEst > 5000) {
-          voteManager?.onTrackStarted(pb.track.uri)
+        const uri = pb.track.uri
+        if (uri !== lastVoteUri || lastVotePos - posEst > 5000) {
+          const result = voteManager?.handleTrackChange({
+            newTrackId: uri,
+            prevTrackId: lastVoteUri || null,
+            prevPlayedMs: lastVotePos,
+            prevDurationMs: lastVoteDur,
+            prevPositionMs: lastVotePos
+          })
+          if (result?.rollback) void executeRollback(result.rollback)
         }
-        lastVoteUri = pb.track.uri
+        lastVoteUri = uri
         lastVotePos = posEst
-      })
+        lastVoteDur = pb.track.durationMs ?? 0
+      }
+      pollVoteTrack()
+      votePollTimer = setInterval(pollVoteTrack, 500)
     }
 
     fade = new FadeService({
@@ -608,5 +673,6 @@ if (!gotLock) {
     bridge?.stop()
     visualizer?.stop()
     fade?.shutdown()
+    if (votePollTimer) clearInterval(votePollTimer)
   })
 }

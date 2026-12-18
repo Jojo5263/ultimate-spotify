@@ -452,6 +452,20 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
                 <span className="sp-field-hint">Sofort überspringen per Shortcut (Standard Ctrl+Shift+N) oder Shift+Klick auf den Skip-Button.</span>
               </span>
             </label>
+            <label className="sp-checkbox-row" style={{ marginTop: 8 }}>
+              <input
+                type="checkbox"
+                checked={draft.jamSkipGuardEnabled ?? true}
+                onChange={(e) => update('jamSkipGuardEnabled', e.target.checked)}
+              />
+              <span>
+                <b>Externe Skips zurückrollen</b>
+                <span className="sp-field-hint">
+                  Wird ein Song von außen übersprungen (z. B. aus Spotify Jam), spielt die App ihn ab der
+                  Skip-Position weiter. Host-Skips über diese App sind davon ausgenommen.
+                </span>
+              </span>
+            </label>
             <div className="sp-mode-toggle" role="radiogroup" aria-label="Host-Schutz" style={{ marginTop: 10 }}>
               <button
                 type="button"
