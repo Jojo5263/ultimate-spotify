@@ -12,8 +12,24 @@ import { FadeService } from './fade'
 import { VoteSkipManager, type VoteSkipSettings } from './voteSkip'
 import { randomBytes, scryptSync, timingSafeEqual } from 'crypto'
 import { VisualizerService } from './visualizer'
-import { getLyrics } from './lyrics'
-import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, WindowMode } from '../shared/types'
+import {
+  clearPinnedLyrics,
+  configureLyricsPersistence,
+  getLyrics,
+  getLyricsCandidates,
+  getLyricsOffsetMs,
+  pinLyricsCandidate,
+  setLyricsOffsetMs
+} from './lyrics'
+import type {
+  BridgeState,
+  DisplayInfo,
+  HubStatus,
+  LyricsCandidate,
+  LyricsQuery,
+  Settings,
+  WindowMode
+} from '../shared/types'
 
 const DEFAULT_SETTINGS: Settings = {
   soloistUrl: 'ws://127.0.0.1:9090',
@@ -368,7 +384,21 @@ function registerIpc(): void {
 
   ipcMain.handle('displays:list', (): DisplayInfo[] => listDisplays())
 
-  ipcMain.handle('lyrics:get', (_event, query: LyricsQuery) => getLyrics(query))
+  ipcMain.handle(
+    'lyrics:get',
+    (_event, query: LyricsQuery, options?: { forceRefresh?: boolean }) => getLyrics(query, options)
+  )
+  ipcMain.handle('lyrics:candidates', (_event, query: LyricsQuery) => getLyricsCandidates(query))
+  ipcMain.handle(
+    'lyrics:pin',
+    (_event, trackId: string, candidate: LyricsCandidate | string) =>
+      pinLyricsCandidate(trackId, candidate)
+  )
+  ipcMain.handle('lyrics:clear-pin', (_event, trackId: string) => clearPinnedLyrics(trackId))
+  ipcMain.handle('lyrics:get-offset', (_event, trackId: string) => getLyricsOffsetMs(trackId))
+  ipcMain.handle('lyrics:set-offset', (_event, trackId: string, offsetMs: number) =>
+    setLyricsOffsetMs(trackId, offsetMs)
+  )
 
   const soloistApiKeyPath = (): string => {
     const dataHome = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
@@ -486,6 +516,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     loadSettings()
+    configureLyricsPersistence(join(app.getPath('userData'), 'lyrics-cache.json'))
     hub = createHubController({
       configPath: join(app.getPath('userData'), 'hub.config.json'),
       statePath: join(app.getPath('userData'), '.hub-state.json')

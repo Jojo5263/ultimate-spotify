@@ -1,5 +1,7 @@
 import type { LyricLine, LyricWord, LyricsQuery } from '../shared/types'
-import { artistSimilarity, titleSimilarity } from './lyrics.ts'
+import { artistSimilarity, normalizeQuery, spotifyIdFromUri, titleSimilarity } from './lyrics/normalize.ts'
+import { combinedSignal } from './lyrics/http.ts'
+import type { NormalizedQuery, RawLyricsCandidate } from './lyrics/types.ts'
 
 /**
  * AMLL TTML-Datenbank (https://api.amll.dev) – keylose API, wortgenaue
@@ -10,18 +12,17 @@ import { artistSimilarity, titleSimilarity } from './lyrics.ts'
 const AMLL_BASE = 'https://api.amll.dev'
 const USER_AGENT = 'UltimateSpotify/1.0 (local TV display client)'
 
-async function fetchJson(url: string): Promise<unknown> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 5000)
+async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
+  const combined = combinedSignal(signal, 5000)
   try {
     const res = await fetch(url, {
-      signal: controller.signal,
+      signal: combined.signal,
       headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return await res.json()
   } finally {
-    clearTimeout(timer)
+    combined.cleanup()
   }
 }
 
@@ -125,11 +126,7 @@ export function parseTtml(ttml: string): { lines: LyricLine[]; hasWordSync: bool
   return { lines, hasWordSync }
 }
 
-function spotifyIdFromUri(uri?: string): string | null {
-  if (!uri) return null
-  const match = uri.match(/^spotify:track:([A-Za-z0-9]+)$/)
-  return match ? match[1] : null
-}
+export { spotifyIdFromUri }
 
 type AmllItem = {
   id?: number
@@ -140,13 +137,15 @@ type AmllItem = {
 }
 
 async function fetchAmllBySpotifyId(
-  spotifyId: string
+  spotifyId: string,
+  signal?: AbortSignal
 ): Promise<{ lines: LyricLine[]; hasWordSync: boolean } | null> {
   const url = `${AMLL_BASE}/v1/lyrics/get?${new URLSearchParams({ spotifyId }).toString()}`
   let json: { data?: { lyrics?: string | null } }
   try {
-    json = (await fetchJson(url)) as { data?: { lyrics?: string | null } }
+    json = (await fetchJson(url, signal)) as { data?: { lyrics?: string | null } }
   } catch {
+    if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
     return null
   }
   const ttml = json.data?.lyrics
@@ -156,35 +155,39 @@ async function fetchAmllBySpotifyId(
 }
 
 async function fetchAmllBySearch(
-  query: LyricsQuery
+  query: LyricsQuery | NormalizedQuery,
+  signal?: AbortSignal
 ): Promise<{ lines: LyricLine[]; hasWordSync: boolean } | null> {
+  const normalized: NormalizedQuery =
+    'cleanTitle' in query ? (query as NormalizedQuery) : normalizeQuery(query as LyricsQuery)
   const params = new URLSearchParams({ pageSize: '10' })
-  if (query.trackName.trim()) params.set('musicName', query.trackName.trim())
-  if (query.artists[0]?.trim()) params.set('artistName', query.artists[0].trim())
-  if (query.albumName?.trim()) params.set('albumName', query.albumName.trim())
+  if (normalized.title.trim()) params.set('musicName', normalized.title.trim())
+  if (normalized.primaryArtist.trim()) params.set('artistName', normalized.primaryArtist.trim())
+  if (normalized.albumName?.trim()) params.set('albumName', normalized.albumName.trim())
 
   let json: { data?: { items?: AmllItem[] } }
   try {
-    json = (await fetchJson(`${AMLL_BASE}/v1/lyrics/search?${params.toString()}`)) as {
+    json = (await fetchJson(`${AMLL_BASE}/v1/lyrics/search?${params.toString()}`, signal)) as {
       data?: { items?: AmllItem[] }
     }
   } catch {
+    if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
     return null
   }
 
   const items = json.data?.items ?? []
-  const spotifyId = spotifyIdFromUri(query.uri)
+  const spotifyId = spotifyIdFromUri(normalized.original.uri)
   type Scored = { item: AmllItem; score: number }
   const scored: Scored[] = []
   for (const item of items) {
     if (typeof item.id !== 'number') continue
     const titleScore = Math.max(
       0,
-      ...(item.musicNames ?? []).map((name) => titleSimilarity(query.trackName, name))
+      ...(item.musicNames ?? []).map((name) => titleSimilarity(normalized.title, name))
     )
     const artistScore = Math.max(
       0,
-      ...(item.artistNames ?? []).map((name) => artistSimilarity(query.artists, name))
+      ...(item.artistNames ?? []).map((name) => artistSimilarity(normalized.artists, name))
     )
     const idExact = Boolean(spotifyId && (item.spotifyIds ?? []).includes(spotifyId))
     if (!idExact && (titleScore < 0.8 || artistScore < 0.45)) continue
@@ -198,7 +201,7 @@ async function fetchAmllBySearch(
     const url = `${AMLL_BASE}/v1/lyrics/get?${new URLSearchParams({
       id: String(best.item.id)
     }).toString()}`
-    const detail = (await fetchJson(url)) as { data?: { lyrics?: string | null } }
+    const detail = (await fetchJson(url, signal)) as { data?: { lyrics?: string | null } }
     const ttml = detail.data?.lyrics
     if (!ttml) return null
     const parsed = parseTtml(ttml)
@@ -208,14 +211,69 @@ async function fetchAmllBySearch(
   }
 }
 
-/** AMLL-Songtext: erst exakt per Spotify-ID, dann per Suche. */
+/** AMLL-Songtext: erst exakt per Spotify-ID, dann per Suche. (Abwärtskompatibel.) */
 export async function fetchAmllLyrics(
-  query: LyricsQuery
+  query: LyricsQuery | NormalizedQuery,
+  signal?: AbortSignal
 ): Promise<{ lines: LyricLine[]; hasWordSync: boolean } | null> {
-  const spotifyId = spotifyIdFromUri(query.uri)
+  const normalized: NormalizedQuery =
+    'cleanTitle' in query ? (query as NormalizedQuery) : normalizeQuery(query as LyricsQuery)
+  const spotifyId = spotifyIdFromUri(normalized.original.uri)
   if (spotifyId) {
-    const byId = await fetchAmllBySpotifyId(spotifyId)
+    const byId = await fetchAmllBySpotifyId(spotifyId, signal)
     if (byId) return byId
   }
-  return fetchAmllBySearch(query)
+  return fetchAmllBySearch(normalized, signal)
+}
+
+/**
+ * AMLL als Provider-Kandidaten (für die Orchestrierung): exakte Spotify-ID zuerst,
+ * dann Suche. Metadaten kommen aus den Item-Namen (keine verlässliche Dauer in der API
+ * → durationMs bleibt null, Scoring gewichtet Dauer dann neutral).
+ */
+export async function fetchAmllCandidates(
+  normalized: NormalizedQuery,
+  signal?: AbortSignal
+): Promise<RawLyricsCandidate[]> {
+  const spotifyId = spotifyIdFromUri(normalized.original.uri)
+  if (spotifyId) {
+    try {
+      const byId = await fetchAmllBySpotifyId(spotifyId, signal)
+      if (byId && byId.lines.length >= 2) {
+        return [
+          {
+            providerId: 'amll',
+            source: 'amll',
+            title: normalized.title,
+            artists: normalized.artists,
+            album: normalized.albumName,
+            durationMs: normalized.durationMs ?? null,
+            syncType: byId.hasWordSync ? 'word' : 'line',
+            lines: byId.lines,
+            hasWordSync: byId.hasWordSync || undefined,
+            exact: true,
+            externalId: spotifyId
+          }
+        ]
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err
+    }
+  }
+
+  const found = await fetchAmllBySearch(normalized, signal)
+  if (!found || found.lines.length < 2) return []
+  return [
+    {
+      providerId: 'amll',
+      source: 'amll',
+      title: normalized.title,
+      artists: normalized.artists,
+      album: normalized.albumName,
+      durationMs: normalized.durationMs ?? null,
+      syncType: found.hasWordSync ? 'word' : 'line',
+      lines: found.lines,
+      hasWordSync: found.hasWordSync || undefined
+    }
+  ]
 }
