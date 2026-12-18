@@ -69,6 +69,8 @@ type ShellProps = {
   settings: Settings
   deviceName: string
   isPlaying: boolean
+  vote: { votes: number; needed: number; youVoted: boolean; visible: boolean } | null
+  onVoteClick: (event: { shiftKey: boolean }) => void
   children: ReactNode
 }
 
@@ -80,6 +82,8 @@ export function SpotifyShell({
   settings,
   deviceName,
   isPlaying,
+  vote,
+  onVoteClick,
   children
 }: ShellProps): React.JSX.Element {
   const jamUrl = settings.jamUrl.trim()
@@ -243,7 +247,7 @@ export function SpotifyShell({
 
       {mode === 'now' ? <QueuePanel upcoming={queue.upcoming} /> : null}
 
-      <PlayerBar playback={playback} isPlaying={isPlaying} deviceName={deviceName} />
+      <PlayerBar playback={playback} isPlaying={isPlaying} deviceName={deviceName} vote={vote} onVoteClick={onVoteClick} />
 
       <div className="sp-sr-only" aria-live="polite">
         {settings.tickerText}
@@ -380,11 +384,15 @@ function PlayerProgress({
 function PlayerBar({
   playback,
   isPlaying,
-  deviceName
+  deviceName,
+  vote,
+  onVoteClick
 }: {
   playback: PlaybackSnapshot | null
   isPlaying: boolean
   deviceName: string
+  vote: { votes: number; needed: number; youVoted: boolean; visible: boolean } | null
+  onVoteClick: (event: { shiftKey: boolean }) => void
 }): React.JSX.Element {
   const track = playback?.track ?? null
   const paused = Boolean(track) && !isPlaying
@@ -415,13 +423,26 @@ function PlayerBar({
       </div>
 
       <div className="sp-player-center">
-        <div className="sp-controls" aria-hidden>
+        <div className="sp-controls">
           <IconShuffle className="sp-ico sp-ctrl sp-ctrl--dim" />
           <IconPrev className="sp-ico sp-ctrl" />
           <span className={`sp-play${controlled ? '' : ' is-paused'}`}>
             {controlled ? <IconPause className="sp-play-ico" /> : <IconPlay className="sp-play-ico" />}
           </span>
-          <IconNext className="sp-ico sp-ctrl" />
+          <button
+            type="button"
+            className={`sp-ctrl-btn${vote?.youVoted ? ' is-voted' : ''}`}
+            onClick={onVoteClick}
+            aria-label="Song überspringen (Abstimmung)"
+            title="Abstimmen zum Überspringen – Shift+Klick: Host-Skip"
+          >
+            <IconNext className="sp-ico sp-ctrl" />
+          </button>
+          {vote?.visible ? (
+            <span className="sp-vote-count" aria-label={`${vote.votes} von ${vote.needed} Stimmen`}>
+              {vote.votes}/{vote.needed}
+            </span>
+          ) : null}
           <IconRepeat className="sp-ico sp-ctrl sp-ctrl--dim" />
         </div>
         <PlayerProgress playback={playback} track={track} />

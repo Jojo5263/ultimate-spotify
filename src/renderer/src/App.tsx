@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import type { BridgeState, HubStatus, PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
+import type { BridgeState, HubStatus, VoteSnapshot, PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
 import { usePartyfy } from './hooks/usePartyfy'
 import { useDemoState } from './hooks/useDemoState'
 import { useCoverPalette } from './hooks/useCoverPalette'
@@ -10,6 +10,7 @@ import { SpotifyShell, type ShellMode } from './components/SpotifyShell'
 import { SpotifyMark } from './components/Icons'
 import { KaraokeOverlay } from './components/KaraokeOverlay'
 import { HubOverlay } from './components/HubOverlay'
+import { HostPinModal } from './components/HostPinModal'
 import { NowPlaying } from './screens/NowPlaying'
 import { IdleJam } from './screens/IdleJam'
 import { Pairing } from './screens/Pairing'
@@ -17,6 +18,34 @@ import { SoloistOffline } from './screens/SoloistOffline'
 import { SettingsOverlay } from './screens/SettingsOverlay'
 
 const DEMO_JAM_URL = 'https://spotify.link/partyfy-demo-jam'
+
+function getDeviceUuid(): string {
+  try {
+    const existing = localStorage.getItem('us-device-uuid')
+    if (existing) return existing
+    const id =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    localStorage.setItem('us-device-uuid', id)
+    return id
+  } catch {
+    return `dev-${Math.random().toString(36).slice(2, 10)}`
+  }
+}
+
+function matchesChord(e: KeyboardEvent, chord: string): boolean {
+  const parts = chord.toLowerCase().split('+').map((p) => p.trim()).filter(Boolean)
+  if (parts.length === 0) return false
+  const mods = new Set(parts.slice(0, -1))
+  if (mods.has('ctrl') !== e.ctrlKey) return false
+  if (mods.has('shift') !== e.shiftKey) return false
+  if (mods.has('alt') !== e.altKey) return false
+  if (mods.has('meta') !== e.metaKey) return false
+  const keyPart = parts[parts.length - 1]
+  const wanted = keyPart === 'space' ? ' ' : keyPart
+  return e.key.toLowerCase() === wanted
+}
 
 const EMPTY_QUEUE: { previous: QueueEntry[]; upcoming: QueueEntry[] } = { previous: [], upcoming: [] }
 
@@ -58,6 +87,73 @@ export default function App(): React.JSX.Element {
   const handleLyricOffsetChange = useCallback((ms: number) => {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })
   }, [])
+
+  const [voteSnap, setVoteSnap] = useState<VoteSnapshot | null>(null)
+  const [pinOpen, setPinOpen] = useState(false)
+  const voteUuidRef = useRef(getDeviceUuid())
+  const voteSnapRef = useRef<VoteSnapshot | null>(null)
+  useEffect(() => {
+    voteSnapRef.current = voteSnap
+  }, [voteSnap])
+
+  useEffect(() => {
+    let alive = true
+    void window.partyfy
+      .getVoteSnapshot(voteUuidRef.current)
+      .then((snap) => {
+        if (alive) setVoteSnap(snap)
+      })
+      .catch(() => undefined)
+    const off = window.partyfy.onVoteChanged((snap) => {
+      setVoteSnap((prev) => ({
+        ...snap,
+        youVoted: prev?.playbackInstanceId === snap.playbackInstanceId ? prev.youVoted : false
+      }))
+    })
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  const castVote = useCallback(async () => {
+    const snap = voteSnapRef.current
+    if (!snap?.playbackInstanceId) return
+    try {
+      const result = await window.partyfy.castVote({
+        uuid: voteUuidRef.current,
+        playbackInstanceId: snap.playbackInstanceId
+      })
+      setVoteSnap(result.snapshot)
+    } catch {
+      // Voting ist Best-Effort – Fehler ignorieren.
+    }
+  }, [])
+
+  const hostSkipAction = useCallback(async () => {
+    const snap = voteSnapRef.current
+    if (!snap?.playbackInstanceId) return
+    try {
+      const result = await window.partyfy.hostSkip({
+        playbackInstanceId: snap.playbackInstanceId
+      })
+      if (!result.ok && result.error === 'pin-required') {
+        setPinOpen(true)
+        return
+      }
+      setVoteSnap(result.snapshot)
+    } catch {
+      // ignorieren
+    }
+  }, [])
+
+  const onVoteClick = useCallback(
+    (e: { shiftKey: boolean }) => {
+      if (e.shiftKey) void hostSkipAction()
+      else void castVote()
+    },
+    [castVote, hostSkipAction]
+  )
 
 
   const refreshHub = useCallback(async () => {
@@ -120,6 +216,11 @@ export default function App(): React.JSX.Element {
           return
         }
       }
+      if (!typing && matchesChord(e, settings?.hostSkipShortcut ?? 'Ctrl+Shift+N')) {
+        e.preventDefault()
+        void hostSkipAction()
+        return
+      }
       if (typing || showSettings || e.ctrlKey || e.metaKey || e.altKey) return
 
       const key = e.key.toLowerCase()
@@ -139,7 +240,7 @@ export default function App(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showSettings, karaokeOpen, hubOpen, track])
+  }, [showSettings, karaokeOpen, hubOpen, track, settings?.hostSkipShortcut, hostSkipAction])
 
   const style = {
     '--p1': palette.primary,
@@ -302,6 +403,13 @@ export default function App(): React.JSX.Element {
         settings={shellSettings}
         deviceName={deviceName}
         isPlaying={shellPlayback?.status === 'playing'}
+        vote={{
+          votes: voteSnap?.voters ?? 0,
+          needed: voteSnap?.needed ?? (settings.voteFixedThreshold ?? 3),
+          youVoted: voteSnap?.youVoted ?? false,
+          visible: (settings.voteSkipEnabled !== false) && voteSnap !== null
+        }}
+        onVoteClick={onVoteClick}
        
        
       >
@@ -347,6 +455,23 @@ export default function App(): React.JSX.Element {
             onToggle={(sink, enabled) => void hubAction(() => window.partyfy.hubSetEnabled(sink, enabled))}
             onDelay={(sink, ms) => void hubAction(() => window.partyfy.hubSetDelay(sink, ms))}
             onDefault={(on) => void hubAction(() => window.partyfy.hubSetDefault(on))}
+          />
+        ) : null}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {pinOpen ? (
+          <HostPinModal
+            key="host-pin"
+            onClose={() => setPinOpen(false)}
+            onUnlock={async (pin) => {
+              const result = await window.partyfy.hostUnlock(pin)
+              if (result.ok) {
+                setPinOpen(false)
+                void hostSkipAction()
+              }
+              return result.ok
+            }}
           />
         ) : null}
       </AnimatePresence>

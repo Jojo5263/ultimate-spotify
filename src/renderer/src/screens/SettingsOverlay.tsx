@@ -14,6 +14,9 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
   const [saving, setSaving] = useState(false)
   const [soloistKeyDraft, setSoloistKeyDraft] = useState('')
+  const [pinDraft, setPinDraft] = useState('')
+  const [hasPin, setHasPin] = useState(false)
+  const [pinMsg, setPinMsg] = useState('')
   const [soloistKeyConfigured, setSoloistKeyConfigured] = useState(false)
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
   const [restarting, setRestarting] = useState(false)
@@ -31,6 +34,12 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
       .getSoloistKeyStatus()
       .then((status) => {
         if (alive) setSoloistKeyConfigured(status.configured)
+      })
+      .catch(() => undefined)
+    void window.partyfy
+      .getHostStatus()
+      .then((status) => {
+        if (alive) setHasPin(status.hasPin)
       })
       .catch(() => undefined)
     void window.partyfy
@@ -350,6 +359,170 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               value={draft.autoFadeSec ?? 4}
               onChange={(e) => update('autoFadeSec', Number(e.target.value))}
             />
+          </div>
+
+          <div className="sp-field">
+            <label>Vote-Skip &amp; Host-Skip</label>
+            <label className="sp-checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.voteSkipEnabled ?? true}
+                onChange={(e) => update('voteSkipEnabled', e.target.checked)}
+              />
+              <span>
+                <b>Vote-Skip aktiv</b>
+                <span className="sp-field-hint">Reguläre Skip-Klicks zählen als Stimme; der Song wechselt erst ab der Schwelle.</span>
+              </span>
+            </label>
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Vote-Modus" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={(draft.voteMode ?? 'fixed') === 'fixed'}
+                className={(draft.voteMode ?? 'fixed') === 'fixed' ? 'is-active' : ''}
+                onClick={() => update('voteMode', 'fixed')}
+              >
+                Fest
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={draft.voteMode === 'ratio'}
+                className={draft.voteMode === 'ratio' ? 'is-active' : ''}
+                onClick={() => update('voteMode', 'ratio')}
+              >
+                Prozent
+              </button>
+            </div>
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Stimmen (fest) · {draft.voteFixedThreshold ?? 3}
+              <input
+                type="range"
+                min={1}
+                max={10}
+                step={1}
+                value={draft.voteFixedThreshold ?? 3}
+                onChange={(e) => update('voteFixedThreshold', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Anteil aktiver Nutzer · {Math.round((draft.voteRatio ?? 0.5) * 100)} %
+              <input
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.1}
+                value={draft.voteRatio ?? 0.5}
+                onChange={(e) => update('voteRatio', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Mindeststimmen · {draft.voteMinVotes ?? 1}
+              <input
+                type="range"
+                min={1}
+                max={5}
+                step={1}
+                value={draft.voteMinVotes ?? 1}
+                onChange={(e) => update('voteMinVotes', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+            </label>
+            <label className="sp-checkbox-row" style={{ marginTop: 8 }}>
+              <input
+                type="checkbox"
+                checked={draft.voteAllowWithdraw ?? true}
+                onChange={(e) => update('voteAllowWithdraw', e.target.checked)}
+              />
+              <span>
+                <b>Stimme zurückziehen erlaubt</b>
+                <span className="sp-field-hint">Erneuter Klick auf den Skip-Button zieht die eigene Stimme zurück.</span>
+              </span>
+            </label>
+            <label className="sp-checkbox-row" style={{ marginTop: 8 }}>
+              <input
+                type="checkbox"
+                checked={draft.hostSkipEnabled ?? true}
+                onChange={(e) => update('hostSkipEnabled', e.target.checked)}
+              />
+              <span>
+                <b>Host-Skip aktiviert</b>
+                <span className="sp-field-hint">Sofort überspringen per Shortcut (Standard Ctrl+Shift+N) oder Shift+Klick auf den Skip-Button.</span>
+              </span>
+            </label>
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Host-Schutz" style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={(draft.hostProtection ?? 'none') === 'none'}
+                className={(draft.hostProtection ?? 'none') === 'none' ? 'is-active' : ''}
+                onClick={() => update('hostProtection', 'none')}
+              >
+                Kein Schutz
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={draft.hostProtection === 'pin'}
+                className={draft.hostProtection === 'pin' ? 'is-active' : ''}
+                onClick={() => update('hostProtection', 'pin')}
+              >
+                PIN
+              </button>
+            </div>
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Host-Shortcut
+              <input
+                type="text"
+                value={draft.hostSkipShortcut ?? 'Ctrl+Shift+N'}
+                onChange={(e) => update('hostSkipShortcut', e.target.value)}
+                placeholder="Ctrl+Shift+N"
+                spellCheck={false}
+                style={{ width: '100%', marginTop: 6 }}
+              />
+            </label>
+            <label style={{ display: 'block', marginTop: 10 }}>
+              Entsperr-Dauer (PIN)
+              <select
+                value={String(draft.hostUnlockTtlMin ?? 30)}
+                onChange={(e) => update('hostUnlockTtlMin', Number(e.target.value))}
+                style={{ width: '100%', marginTop: 6 }}
+              >
+                <option value="30">30 Minuten</option>
+                <option value="120">2 Stunden</option>
+                <option value="0">Für die Session</option>
+              </select>
+            </label>
+            <div style={{ marginTop: 12 }}>
+              <label htmlFor="hostPinSet">Host-PIN {hasPin ? '· hinterlegt' : '· nicht gesetzt'}</label>
+              <input
+                id="hostPinSet"
+                type="password"
+                autoComplete="off"
+                placeholder="Neue PIN eingeben"
+                value={pinDraft}
+                onChange={(e) => setPinDraft(e.target.value)}
+                style={{ width: '100%', marginTop: 6 }}
+              />
+              <div className="sp-settings-row-actions">
+                <button
+                  type="button"
+                  className="sp-btn sp-btn--ghost"
+                  onClick={async () => {
+                    if (!pinDraft) return
+                    const result = await window.partyfy.hostSetPin(pinDraft)
+                    setHasPin(result.ok)
+                    setPinMsg(result.ok ? 'PIN gespeichert.' : 'PIN konnte nicht gespeichert werden.')
+                    if (result.ok) setPinDraft('')
+                  }}
+                >
+                  PIN speichern
+                </button>
+                {pinMsg ? <span className="sp-field-hint">{pinMsg}</span> : null}
+              </div>
+            </div>
           </div>
 
           <label className="sp-checkbox-row">

@@ -1,0 +1,276 @@
+/**
+ * VoteSkipManager – zentrale, UI-unabhängige Logik für Abstimmungs- und
+ * Host-Skips. Source of Truth im Main-Prozess; die Schnittstelle ist
+ * serialisierbar und per subscribe() an spätere Kanäle (Bot/Relay)
+ * anbindbar, ohne dass sich Kernlogik oder UI ändern müssen.
+ *
+ * Garantien:
+ * - Stimmen zählen pro playbackInstanceId (konkreter Durchlauf eines
+ *   Songs), UUIDs sind idempotent (max. 1 Stimme pro Durchlauf).
+ * - Verspätete Aktionen mit alter playbackInstanceId werden verworfen.
+ * - Vote- und Host-Skip teilen sich einen synchronen Race-Guard:
+ *   status wird VOR dem asynchronen Skip-Call auf 'skipping' gesetzt,
+ *   gleichzeitige Auslöser rufen skipToNext() genau einmal auf.
+ * - Schlägt der Skip-Call fehl, geht status zurück auf 'voting' und
+ *   alle Stimmen bleiben erhalten.
+ */
+
+export type VoteSkipSettings = {
+  enabled: boolean
+  mode: 'fixed' | 'ratio'
+  fixedThreshold: number
+  ratio: number
+  minVotes: number
+  maxVotes: number
+  activeUserTtlMs: number
+  allowWithdraw: boolean
+  hostSkipEnabled: boolean
+  hostProtection: 'none' | 'pin'
+}
+
+export const DEFAULT_VOTE_SETTINGS: VoteSkipSettings = {
+  enabled: true,
+  mode: 'fixed',
+  fixedThreshold: 3,
+  ratio: 0.5,
+  minVotes: 1,
+  maxVotes: 0,
+  activeUserTtlMs: 12 * 60 * 1000,
+  allowWithdraw: true,
+  hostSkipEnabled: true,
+  hostProtection: 'none'
+}
+
+export type VoteSnapshot = {
+  playbackInstanceId: string | null
+  trackId: string | null
+  voters: number
+  needed: number
+  status: 'voting' | 'skipping' | 'skipped'
+  skipReason?: 'vote' | 'host'
+  triggeredAt?: number
+  youVoted: boolean
+  lastError?: string
+}
+
+export type VoteActionResult = {
+  ok: boolean
+  error?: string
+  snapshot: VoteSnapshot
+}
+
+type Instance = {
+  id: string
+  trackId: string
+  voters: Set<string>
+  status: 'voting' | 'skipping' | 'skipped'
+  skipReason?: 'vote' | 'host'
+  triggeredAt?: number
+}
+
+const VOTE_COOLDOWN_MS = 750
+
+export class VoteSkipManager {
+  private settings: VoteSkipSettings = { ...DEFAULT_VOTE_SETTINGS }
+  private instance: Instance | null = null
+  private seq = 0
+  private readonly lastSeen = new Map<string, number>()
+  private readonly lastVoteAt = new Map<string, number>()
+  private readonly listeners = new Set<(snapshot: VoteSnapshot) => void>()
+  private hostUnlockedUntil = 0
+  private lastError: string | undefined
+
+  private readonly skipToNext: () => Promise<void>
+  private readonly now: () => number
+
+  constructor(deps: { skipToNext: () => Promise<void>; now?: () => number }) {
+    this.skipToNext = deps.skipToNext
+    this.now = deps.now ?? (() => Date.now())
+  }
+
+  configure(partial: Partial<VoteSkipSettings>): void {
+    this.settings = { ...this.settings, ...partial }
+    this.settings.fixedThreshold = Math.max(1, Math.round(this.settings.fixedThreshold))
+    this.settings.minVotes = Math.max(1, Math.round(this.settings.minVotes))
+    this.settings.ratio = Math.max(0.05, Math.min(1, this.settings.ratio))
+    this.emit()
+  }
+
+  subscribe(listener: (snapshot: VoteSnapshot) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private emit(): void {
+    const snapshot = this.getSnapshot()
+    for (const listener of this.listeners) listener(snapshot)
+  }
+
+  /** Neuer Durchlauf (Trackwechsel/Repeat): frische Instanz, 0 Stimmen. */
+  onTrackStarted(trackId: string): VoteSnapshot {
+    this.seq += 1
+    this.instance = {
+      id: `${trackId}:${this.now()}:${this.seq}`,
+      trackId,
+      voters: new Set(),
+      status: 'voting'
+    }
+    this.lastError = undefined
+    this.emit()
+    return this.getSnapshot()
+  }
+
+  private activeUserCount(): number {
+    const cutoff = this.now() - this.settings.activeUserTtlMs
+    for (const [uuid, seen] of this.lastSeen) {
+      if (seen < cutoff) this.lastSeen.delete(uuid)
+    }
+    return this.lastSeen.size
+  }
+
+  private computeNeeded(): number {
+    if (this.settings.mode === 'fixed') return Math.max(1, this.settings.fixedThreshold)
+    const active = this.activeUserCount()
+    const raw = Math.ceil(active * this.settings.ratio)
+    const capped = this.settings.maxVotes > 0 ? Math.min(raw, this.settings.maxVotes) : raw
+    return Math.max(1, this.settings.minVotes, capped)
+  }
+
+  heartbeat(uuid: string): void {
+    const clean = uuid?.trim()
+    if (clean) this.lastSeen.set(clean, this.now())
+  }
+
+  getSnapshot(uuid?: string): VoteSnapshot {
+    const inst = this.instance
+    return {
+      playbackInstanceId: inst?.id ?? null,
+      trackId: inst?.trackId ?? null,
+      voters: inst?.voters.size ?? 0,
+      needed: this.computeNeeded(),
+      status: inst?.status ?? 'voting',
+      skipReason: inst?.skipReason,
+      triggeredAt: inst?.triggeredAt,
+      youVoted: Boolean(uuid && inst?.voters.has(uuid.trim())),
+      lastError: this.lastError
+    }
+  }
+
+  private fail(error: string, uuid?: string): VoteActionResult {
+    return { ok: false, error, snapshot: this.getSnapshot(uuid) }
+  }
+
+  /**
+   * Reguläre Stimme eines Gastes/Nutzers. Bei allowWithdraw toggelt ein
+   * erneuter Klick die Stimme zurück. Ohne aktiviertes Voting (enabled=false)
+   * verhält sich der Button wie ein normaler Sofort-Skip.
+   */
+  vote(args: { uuid: string; playbackInstanceId: string }): VoteActionResult {
+    const uuid = args.uuid?.trim() ?? ''
+    if (!uuid) return this.fail('invalid-uuid')
+    this.heartbeat(uuid)
+    const inst = this.instance
+    if (!inst) return this.fail('no-playback')
+    if (args.playbackInstanceId !== inst.id) return this.fail('stale-instance', uuid)
+    if (inst.status !== 'voting') return this.fail('already-skipping', uuid)
+
+    if (!this.settings.enabled) {
+      void this.triggerSkip('vote')
+      return { ok: true, snapshot: this.getSnapshot(uuid) }
+    }
+
+    const now = this.now()
+    const lastVote = this.lastVoteAt.get(uuid) ?? 0
+    if (now - lastVote < VOTE_COOLDOWN_MS) return this.fail('cooldown', uuid)
+    this.lastVoteAt.set(uuid, now)
+
+    if (inst.voters.has(uuid)) {
+      if (!this.settings.allowWithdraw) return this.fail('withdraw-disabled', uuid)
+      inst.voters.delete(uuid)
+      this.emit()
+      return { ok: true, snapshot: this.getSnapshot(uuid) }
+    }
+
+    inst.voters.add(uuid)
+    if (inst.voters.size >= this.computeNeeded()) {
+      void this.triggerSkip('vote')
+    } else {
+      this.emit()
+    }
+    return { ok: true, snapshot: this.getSnapshot(uuid) }
+  }
+
+  withdraw(args: { uuid: string; playbackInstanceId: string }): VoteActionResult {
+    const uuid = args.uuid?.trim() ?? ''
+    if (!uuid) return this.fail('invalid-uuid')
+    const inst = this.instance
+    if (!inst) return this.fail('no-playback')
+    if (args.playbackInstanceId !== inst.id) return this.fail('stale-instance', uuid)
+    if (!this.settings.allowWithdraw) return this.fail('withdraw-disabled', uuid)
+    inst.voters.delete(uuid)
+    this.emit()
+    return { ok: true, snapshot: this.getSnapshot(uuid) }
+  }
+
+  /** Host-Session entsperren (PIN-Prüfung passiert im Main-Prozess davor). */
+  setHostUnlocked(untilMs: number): void {
+    this.hostUnlockedUntil = untilMs
+  }
+
+  isHostUnlocked(): boolean {
+    return this.settings.hostProtection !== 'pin' || this.now() < this.hostUnlockedUntil
+  }
+
+  /**
+   * Autorisierter Sofort-Skip. Erlaubt nur, wenn Host-Skip aktiviert ist
+   * und (bei PIN-Schutz) eine gültige Entsperrung vorliegt. Ein vom Client
+   * behauptetes isHost-Flag wird hier bewusst nicht akzeptiert.
+   */
+  forceSkipByHost(args: { playbackInstanceId: string }): VoteActionResult {
+    if (!this.settings.hostSkipEnabled) return this.fail('host-disabled')
+    if (!this.isHostUnlocked()) return this.fail('pin-required')
+    const inst = this.instance
+    if (!inst) return this.fail('no-playback')
+    if (args.playbackInstanceId !== inst.id) return this.fail('stale-instance')
+    if (inst.status !== 'voting') return this.fail('already-skipping')
+    void this.triggerSkip('host')
+    return { ok: true, snapshot: this.getSnapshot() }
+  }
+
+  /**
+   * Interner Fortlauf am Trackende (z. B. Auto-Fade): kein User-Skip,
+   * nutzt aber denselben atomaren Guard gegen Doppel-Auslösungen.
+   */
+  async advanceNatural(): Promise<boolean> {
+    const inst = this.instance
+    if (!inst || inst.status !== 'voting') return false
+    return this.triggerSkip(null)
+  }
+
+  private async triggerSkip(reason: 'vote' | 'host' | null): Promise<boolean> {
+    const inst = this.instance
+    if (!inst || inst.status !== 'voting') return false
+    // Synchron setzen, BEVOR asynchron geskippt wird (Race-Guard).
+    inst.status = 'skipping'
+    inst.skipReason = reason ?? undefined
+    inst.triggeredAt = this.now()
+    this.lastError = undefined
+    this.emit()
+    try {
+      await this.skipToNext()
+      inst.status = 'skipped'
+      this.emit()
+      return true
+    } catch (err) {
+      // Fehlerfall: zurück auf 'voting', Stimmen bleiben erhalten.
+      inst.status = 'voting'
+      inst.skipReason = undefined
+      inst.triggeredAt = undefined
+      this.lastError = err instanceof Error ? err.message : 'skip failed'
+      this.emit()
+      return false
+    }
+  }
+}

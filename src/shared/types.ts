@@ -88,11 +88,43 @@ export type Settings = {
   autoFadeEnabled?: boolean
   /** Fade-Dauer in Sekunden (Ausblenden am Trackende). */
   autoFadeSec?: number
+  /** Vote-Skip aktiviert (reguläre Skips laufen über Abstimmung). */
+  voteSkipEnabled?: boolean
+  /** 'fixed' = feste Stimmenzahl, 'ratio' = Anteil aktiver Nutzer. */
+  voteMode?: 'fixed' | 'ratio'
+  voteFixedThreshold?: number
+  voteRatio?: number
+  voteMinVotes?: number
+  voteAllowWithdraw?: boolean
+  /** Host-Sofortskip aktiviert (eigener, autorisierter Pfad). */
+  hostSkipEnabled?: boolean
+  hostProtection?: 'none' | 'pin'
+  hostSkipShortcut?: string
+  /** Entsperr-Dauer in Minuten (0 = für die Session). */
+  hostUnlockTtlMin?: number
   /** 'soft' = sanftes Aus-/Einblenden; 'dj' = langes Outro + harter Cut-in. */
   autoFadeMode?: AutoFadeMode
 }
 
 export type AutoFadeMode = 'soft' | 'dj'
+
+export type VoteSnapshot = {
+  playbackInstanceId: string | null
+  trackId: string | null
+  voters: number
+  needed: number
+  status: 'voting' | 'skipping' | 'skipped'
+  skipReason?: 'vote' | 'host'
+  triggeredAt?: number
+  youVoted: boolean
+  lastError?: string
+}
+
+export type VoteActionResult = {
+  ok: boolean
+  error?: string
+  snapshot: VoteSnapshot
+}
 
 
 export type DisplayInfo = {
@@ -187,5 +219,13 @@ export type PartyfyApi = {
   hubSetDefault: (on: boolean) => Promise<HubStatus>
   onHubChanged: (cb: (status: HubStatus) => void) => () => void
   onVisualizerLevels: (cb: (levels: number[]) => void) => () => void
+  getVoteSnapshot: (uuid?: string) => Promise<VoteSnapshot>
+  castVote: (payload: { uuid: string; playbackInstanceId: string }) => Promise<VoteActionResult>
+  withdrawVote: (payload: { uuid: string; playbackInstanceId: string }) => Promise<VoteActionResult>
+  hostSkip: (payload: { playbackInstanceId: string }) => Promise<VoteActionResult>
+  hostUnlock: (pin: string) => Promise<{ ok: boolean }>
+  hostSetPin: (pin: string) => Promise<{ ok: boolean }>
+  getHostStatus: () => Promise<{ hasPin: boolean; unlocked: boolean }>
+  onVoteChanged: (cb: (snapshot: VoteSnapshot) => void) => () => void
   quit: () => void
 }

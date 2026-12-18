@@ -9,6 +9,8 @@ const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
 import { FadeService } from './fade'
+import { VoteSkipManager, type VoteSkipSettings } from './voteSkip'
+import { randomBytes, scryptSync, timingSafeEqual } from 'crypto'
 import { VisualizerService } from './visualizer'
 import { getLyrics } from './lyrics'
 import type { BridgeState, DisplayInfo, HubStatus, LyricsQuery, Settings, WindowMode } from '../shared/types'
@@ -27,6 +29,16 @@ const DEFAULT_SETTINGS: Settings = {
   autoFadeEnabled: true,
   autoFadeSec: 4,
   autoFadeMode: 'soft',
+  voteSkipEnabled: true,
+  voteMode: 'fixed',
+  voteFixedThreshold: 3,
+  voteRatio: 0.5,
+  voteMinVotes: 1,
+  voteAllowWithdraw: true,
+  hostSkipEnabled: true,
+  hostProtection: 'none',
+  hostSkipShortcut: 'Ctrl+Shift+N',
+  hostUnlockTtlMin: 30
 }
 
 const argv = process.argv.slice(1)
@@ -52,6 +64,7 @@ let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
 let visualizer: VisualizerService | null = null
 let fade: FadeService | null = null
+let voteManager: VoteSkipManager | null = null
 let wakeLockId: number | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
@@ -230,6 +243,75 @@ function moveToDisplay(displayId: number | null): void {
   }
 }
 
+function voteSettingsFrom(s: Settings): Partial<VoteSkipSettings> {
+  return {
+    enabled: s.voteSkipEnabled !== false,
+    mode: s.voteMode === 'ratio' ? 'ratio' : 'fixed',
+    fixedThreshold: s.voteFixedThreshold ?? 3,
+    ratio: s.voteRatio ?? 0.5,
+    minVotes: s.voteMinVotes ?? 1,
+    allowWithdraw: s.voteAllowWithdraw !== false,
+    hostSkipEnabled: s.hostSkipEnabled !== false,
+    hostProtection: s.hostProtection === 'pin' ? 'pin' : 'none'
+  }
+}
+
+function hostPinPath(): string {
+  return join(app.getPath('userData'), 'host-pin.json')
+}
+
+type StoredHostPin = { salt: string; hash: string }
+
+function loadHostPin(): StoredHostPin | null {
+  try {
+    const path = hostPinPath()
+    if (!existsSync(path)) return null
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as StoredHostPin
+    return parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function verifyHostPin(pin: string): boolean {
+  const stored = loadHostPin()
+  if (!stored || !pin) return false
+  const calc = scryptSync(pin, stored.salt, 64)
+  const expected = Buffer.from(stored.hash, 'hex')
+  return calc.length === expected.length && timingSafeEqual(calc, expected)
+}
+
+function storeHostPin(pin: string): boolean {
+  if (!pin) return false
+  const salt = randomBytes(16).toString('hex')
+  const hash = scryptSync(pin, salt, 64).toString('hex')
+  const path = hostPinPath()
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify({ salt, hash }), { mode: 0o600 })
+  return true
+}
+
+/** Führt den Next-Befehl aus und wartet, bis der neue Track läuft. */
+async function skipToNextAndWait(): Promise<void> {
+  if (!bridge) throw new Error('bridge not ready')
+  const beforeUri = bridge.state.playback?.track?.uri ?? ''
+  const beforeTs = bridge.state.playback?.timestampMs ?? 0
+  bridge.next()
+  const started = Date.now()
+  let fallbackSent = false
+  while (Date.now() - started < 4000) {
+    const pb = bridge.state.playback
+    const uri = pb?.track?.uri ?? ''
+    if ((uri && uri !== beforeUri) || (pb && pb.timestampMs !== beforeTs && pb.positionMs < 3000)) return
+    if (!fallbackSent && Date.now() - started > 1500) {
+      fallbackSent = true
+      bridge.skipNext()
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120))
+  }
+  throw new Error('skip-timeout')
+}
+
 function registerIpc(): void {
   ipcMain.handle('state:get', (): BridgeState => {    return bridge?.state ?? {
       connected: false,
@@ -267,6 +349,18 @@ function registerIpc(): void {
       next.autoFadeMode !== previous.autoFadeMode
     ) {
       fade?.configure(next.autoFadeEnabled !== false, next.autoFadeSec ?? 4, next.autoFadeMode ?? 'soft')
+    }
+    const voteFieldsChanged =
+      next.voteSkipEnabled !== previous.voteSkipEnabled ||
+      next.voteMode !== previous.voteMode ||
+      next.voteFixedThreshold !== previous.voteFixedThreshold ||
+      next.voteRatio !== previous.voteRatio ||
+      next.voteMinVotes !== previous.voteMinVotes ||
+      next.voteAllowWithdraw !== previous.voteAllowWithdraw ||
+      next.hostSkipEnabled !== previous.hostSkipEnabled ||
+      next.hostProtection !== previous.hostProtection
+    if (voteFieldsChanged) {
+      voteManager?.configure(voteSettingsFrom(next))
     }
     broadcast('settings:changed', next)
     return next
@@ -308,6 +402,34 @@ function registerIpc(): void {
     broadcast('hub:changed', status)
     return status
   }
+  const requireVote = (): VoteSkipManager => {
+    if (!voteManager) throw new Error('Vote manager not initialized')
+    return voteManager
+  }
+  ipcMain.handle('vote:get-snapshot', (_event, uuid?: string) => requireVote().getSnapshot(uuid))
+  ipcMain.handle('vote:cast', (_event, payload: { uuid: string; playbackInstanceId: string }) =>
+    requireVote().vote(payload)
+  )
+  ipcMain.handle('vote:withdraw', (_event, payload: { uuid: string; playbackInstanceId: string }) =>
+    requireVote().withdraw(payload)
+  )
+  ipcMain.handle('vote:host-skip', (_event, payload: { playbackInstanceId: string }) =>
+    requireVote().forceSkipByHost(payload)
+  )
+  ipcMain.handle('vote:host-unlock', (_event, pin: string) => {
+    const ok = verifyHostPin(String(pin ?? ''))
+    if (ok) {
+      const ttlMin = effectiveSettings().hostUnlockTtlMin ?? 30
+      requireVote().setHostUnlocked(ttlMin === 0 ? Number.MAX_SAFE_INTEGER : Date.now() + ttlMin * 60000)
+    }
+    return { ok }
+  })
+  ipcMain.handle('vote:host-set-pin', (_event, pin: string) => ({ ok: storeHostPin(String(pin ?? '')) }))
+  ipcMain.handle('vote:host-status', () => ({
+    hasPin: loadHostPin() !== null,
+    unlocked: requireVote().isHostUnlocked()
+  }))
+
   ipcMain.handle('hub:status', () => requireHub().getStatus())
   ipcMain.handle('hub:start', async () => {
     await requireHub().start()
@@ -389,10 +511,33 @@ if (!gotLock) {
       void visualizer.start()
     }
 
+    voteManager = new VoteSkipManager({ skipToNext: skipToNextAndWait })
+    voteManager.configure(voteSettingsFrom(effectiveSettings()))
+    voteManager.subscribe((snapshot) => broadcast('vote:changed', snapshot))
+    {
+      let lastVoteUri = ''
+      let lastVotePos = 0
+      bridge.on('state', (state: BridgeState) => {
+        const pb = state.playback
+        if (!pb?.track?.uri) return
+        const speed = pb.status === 'playing' ? pb.speed : 0
+        const posEst = pb.positionMs + Math.max(0, Date.now() - pb.timestampMs) * speed
+        if (pb.track.uri !== lastVoteUri || lastVotePos - posEst > 5000) {
+          voteManager?.onTrackStarted(pb.track.uri)
+        }
+        lastVoteUri = pb.track.uri
+        lastVotePos = posEst
+      })
+    }
+
     fade = new FadeService({
       getState: () => bridge?.state ?? null,
-      sendNext: () => bridge?.next(),
-      sendSkipNext: () => bridge?.skipNext()
+      sendNext: () => {
+        void voteManager?.advanceNatural()
+      },
+      sendSkipNext: () => {
+        void voteManager?.advanceNatural()
+      }
     })
     fade.configure(
       effectiveSettings().autoFadeEnabled !== false,
