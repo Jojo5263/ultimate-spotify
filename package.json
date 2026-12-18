@@ -8,9 +8,9 @@
   "scripts": {
     "dev": "electron-vite dev -- --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist",
     "build": "electron-vite build",
-    "app": "electron . --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist",
-    "app:windowed": "electron . --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --windowed",
-    "app:demo": "electron . --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --demo --windowed",
+    "app": "bash scripts/start-display.sh",
+    "app:windowed": "bash scripts/start-display.sh --windowed",
+    "app:demo": "bash scripts/start-display.sh --demo --windowed",
     "hub": "node hub/cli.js",
     "test:hub": "node --test hub/test/",
     "test": "node --test test/ hub/test/",
