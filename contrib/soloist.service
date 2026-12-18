@@ -1,0 +1,21 @@
+[Unit]
+Description=Spotify Soloist (Spotify Connect device for Partyfy Display)
+Documentation=https://developer.spotify.com/documentation/soloist
+After=network-online.target wireplumber.service pipewire-pulse.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Der Gerätename erscheint im Spotify-Geräte-Picker, der WebSocket-Port muss
+# zu settings.soloistUrl der Display-App passen (Default ws://127.0.0.1:9090).
+# --data-dir/--cache-dir explizit, damit der Dienst dieselben Pfade nutzt wie
+# `soloist setup-api-key` (systemd-StateDirectory zeigt bei User-Units auf
+# ~/.local/state, nicht auf ~/.local/share).
+ExecStart=@BIN@ --device-name "@DEVICE_NAME@" --ws @WS@ --data-dir %h/.local/share/soloist --cache-dir %h/.cache/soloist
+Restart=on-failure
+RestartSec=3
+# Der API-Key liegt per `soloist setup-api-key` im Datenverzeichnis
+# (~/.local/share/soloist/credentials, Rechte 600) und nicht in dieser Unit.
+
+[Install]
+WantedBy=default.target

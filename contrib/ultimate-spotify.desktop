@@ -8,5 +8,5 @@ Exec=__ULTIMATE_SPOTIFY_DIR__/scripts/start-display.sh
 Icon=ultimate-spotify
 Terminal=false
 Categories=AudioVideo;Audio;
-Keywords=spotify;karaoke;party;jam;audio;hub;
+Keywords=spotify;karaoke;party;jam;audio;hub;partyfy;ultimate;display;
 StartupWMClass=partyfy-display
