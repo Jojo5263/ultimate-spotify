@@ -28,10 +28,24 @@ function sourceLabel(source: LyricsResult['source']): string {
       return 'Lyrics.ovh'
     case 'amll':
       return 'AMLL'
+    case 'netease':
+      return 'NetEase'
+    case 'kugou':
+      return 'Kugou'
+    case 'qq':
+      return 'QQ Music'
+    case 'musixmatch':
+      return 'Musixmatch'
+    case 'genius':
+      return 'Genius'
+    case 'cache':
+      return 'Cache'
+    case 'manual':
+      return 'Manuell gewählt'
     case 'demo':
       return 'Demo'
     default:
-      return ''
+      return source ? String(source) : ''
   }
 }
 
@@ -638,7 +652,7 @@ export function KaraokeOverlay({
           <MessageState
             kind="not-found"
             title="Kein Songtext gefunden"
-            text={`Für „${track.name}“ von ${track.artists.join(', ') || 'Unbekannter Artist'} wurde weder bei LRCLIB noch bei Lyrics.ovh ein Text gefunden.`}
+            text={`Für „${track.name}“ von ${track.artists.join(', ') || 'Unbekannter Artist'} wurde bei keinem Songtext-Dienst ein passender Text gefunden.`}
             onRetry={onRetry}
           />
         ) : lyrics.status === 'error' ? (

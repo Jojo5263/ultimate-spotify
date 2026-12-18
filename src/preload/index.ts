@@ -29,7 +29,16 @@ const api: PartyfyApi = {
   getDisplays: () => ipcRenderer.invoke('displays:list') as Promise<DisplayInfo[]>,
   setWindowMode: (mode: WindowMode) => ipcRenderer.invoke('window:set-mode', mode) as Promise<void>,
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen') as Promise<boolean>,
-  getLyrics: (query: LyricsQuery) => ipcRenderer.invoke('lyrics:get', query) as Promise<LyricsResult>,
+  getLyrics: (query, options) =>
+    ipcRenderer.invoke('lyrics:get', query, options) as Promise<LyricsResult>,
+  getLyricsCandidates: (query) =>
+    ipcRenderer.invoke('lyrics:candidates', query) as Promise<import('../shared/types').LyricsCandidatesResult>,
+  pinLyricsCandidate: (trackId, candidate) =>
+    ipcRenderer.invoke('lyrics:pin', trackId, candidate) as Promise<LyricsResult>,
+  clearPinnedLyrics: (trackId) => ipcRenderer.invoke('lyrics:clear-pin', trackId) as Promise<boolean>,
+  getLyricsOffsetMs: (trackId) => ipcRenderer.invoke('lyrics:get-offset', trackId) as Promise<number>,
+  setLyricsOffsetMs: (trackId, offsetMs) =>
+    ipcRenderer.invoke('lyrics:set-offset', trackId, offsetMs) as Promise<number>,
   getSoloistKeyStatus: () => ipcRenderer.invoke('soloist:key-status') as Promise<{ configured: boolean }>,
   setSoloistKey: (key: string) => ipcRenderer.invoke('soloist:set-key', key) as Promise<{ configured: boolean }>,
   restartSoloist: () =>

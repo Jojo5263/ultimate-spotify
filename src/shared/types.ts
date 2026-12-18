@@ -128,9 +128,45 @@ export type LyricLine = {
   words?: LyricWord[]
 }
 
-export type LyricsSource = 'demo' | 'lrclib' | 'lyrics.ovh' | 'amll'
+export type LyricsSource =
+  | 'demo'
+  | 'lrclib'
+  | 'lyrics.ovh'
+  | 'amll'
+  | 'netease'
+  | 'kugou'
+  | 'qq'
+  | 'musixmatch'
+  | 'genius'
+  | 'cache'
+  | 'manual'
 
 export type LyricsStatus = 'found' | 'instrumental' | 'not-found' | 'error'
+
+export type LyricsSyncType = 'word' | 'line' | 'plain' | 'instrumental'
+
+export type LyricsProviderAttempt = {
+  providerId: string
+  status: 'ok' | 'error' | 'timeout' | 'skipped' | 'circuit-open' | 'cache'
+  count?: number
+  durationMs?: number
+  error?: string
+}
+
+export type LyricsDiagnostics = {
+  providerId?: string
+  syncType?: LyricsSyncType
+  score?: number
+  titleScore?: number
+  artistScore?: number
+  durationDiffMs?: number | null
+  /** Offset aus dem LRC-Header `[offset:...]` der Quelle (bereits in die Zeiten eingerechnet). */
+  lrcOffsetMs?: number
+  fromCache?: boolean
+  pinned?: boolean
+  attempts: LyricsProviderAttempt[]
+  rejected?: Array<{ providerId: string; reason: string }>
+}
 
 export type LyricsResult = {
   status: LyricsStatus
@@ -139,6 +175,15 @@ export type LyricsResult = {
   lines: LyricLine[]
   hasWordSync?: boolean
   error?: string
+  /** Erweiterte Diagnose-/Qualitätsmetadaten (additiv, abwärtskompatibel). */
+  providerId?: string
+  syncType?: LyricsSyncType
+  score?: number
+  durationDiffMs?: number | null
+  /** Pro-Track gespeicherter manueller Offset in ms (0, wenn keiner gesetzt ist). */
+  offsetMs?: number
+  isInstrumental?: boolean
+  diagnostics?: LyricsDiagnostics
 }
 
 export type LyricsQuery = {
@@ -147,6 +192,37 @@ export type LyricsQuery = {
   artists: string[]
   albumName?: string
   durationMs?: number
+  /** Cache umgehen und frisch bei allen Quellen suchen (manuelle Neusuche). */
+  forceRefresh?: boolean
+}
+
+/** Ein bewerteter Lyrics-Kandidat für die manuelle Auswahl (`getLyricsCandidates`). */
+export type LyricsCandidate = {
+  candidateId: string
+  providerId: string
+  source: LyricsSource
+  syncType: LyricsSyncType
+  title: string
+  artists: string[]
+  album?: string
+  durationMs?: number | null
+  score: number
+  titleScore: number
+  artistScore: number
+  durationDiffMs: number | null
+  preview: string
+  lines: LyricLine[]
+  hasWordSync?: boolean
+  offsetMs?: number
+  externalId?: string
+  isInstrumental?: boolean
+  accepted?: boolean
+  rejectionReason?: string
+}
+
+export type LyricsCandidatesResult = {
+  candidates: LyricsCandidate[]
+  diagnostics: LyricsDiagnostics
 }
 
 export type HubOutputInfo = {
@@ -175,7 +251,15 @@ export type PartyfyApi = {
   getDisplays: () => Promise<DisplayInfo[]>
   setWindowMode: (mode: WindowMode) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
-  getLyrics: (query: LyricsQuery) => Promise<LyricsResult>
+  getLyrics: (query: LyricsQuery, options?: { forceRefresh?: boolean }) => Promise<LyricsResult>
+  getLyricsCandidates: (query: LyricsQuery) => Promise<LyricsCandidatesResult>
+  pinLyricsCandidate: (
+    trackId: string,
+    candidate: LyricsCandidate | string
+  ) => Promise<LyricsResult>
+  clearPinnedLyrics: (trackId: string) => Promise<boolean>
+  getLyricsOffsetMs: (trackId: string) => Promise<number>
+  setLyricsOffsetMs: (trackId: string, offsetMs: number) => Promise<number>
   getSoloistKeyStatus: () => Promise<{ configured: boolean }>
   setSoloistKey: (key: string) => Promise<{ configured: boolean }>
   restartSoloist: () => Promise<{ ok: boolean; error?: string }>

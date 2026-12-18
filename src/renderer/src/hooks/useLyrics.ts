@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LyricsQuery, LyricsResult, TrackInfo } from '@shared/types'
 import { getDemoLyrics } from '../demoLyrics'
 
@@ -16,6 +16,7 @@ export function useLyrics(track: TrackInfo | null, enabled: boolean, demo: boole
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [nonce, setNonce] = useState(0)
+  const forceNextRef = useRef(false)
 
   const uri = track?.uri ?? ''
   const name = track?.name ?? ''
@@ -48,8 +49,11 @@ export function useLyrics(track: TrackInfo | null, enabled: boolean, demo: boole
     setLoading(true)
     setLyrics(null)
 
+    const forceRefresh = forceNextRef.current
+    forceNextRef.current = false
+
     window.partyfy
-      .getLyrics(query)
+      .getLyrics(query, { forceRefresh })
       .then((result) => {
         if (!alive) return
         setLyrics(result)
@@ -72,7 +76,11 @@ export function useLyrics(track: TrackInfo | null, enabled: boolean, demo: boole
     }
   }, [enabled, query, demo, nonce])
 
-  const retry = useCallback(() => setNonce((value) => value + 1), [])
+  /** Erneut suchen – umgeht den Cache (frische Suche über alle Quellen). */
+  const retry = useCallback(() => {
+    forceNextRef.current = true
+    setNonce((value) => value + 1)
+  }, [])
 
   return { lyrics, loading, retry }
 }

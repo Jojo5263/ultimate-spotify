@@ -80,13 +80,18 @@ Spotify hat **keine Jam-API** – der Beitrittslink muss einmal aus der Spotify-
 
 ### Woher kommen die Songtexte?
 
-Spotify Soloist (und die öffentliche Spotify Web API) liefern **keine Lyrics** – deshalb holt der Main-Prozess (`src/main/lyrics.ts`) die Texte über eine Fallback-Kette:
+Spotify Soloist (und die öffentliche Spotify Web API) liefern **keine Lyrics** – deshalb holt der Main-Prozess über eine mehrstufige Multi-Source-Pipeline (`src/main/lyrics/`, Fassade `src/main/lyrics.ts`) die Texte. Der Renderer spricht nur per IPC mit dem Main-Prozess – keine CORS-/Header-Probleme im Browser.
 
-1. **LRCLIB** (`lrclib.net`): bevorzugt synchronisierte LRC-Zeilen inklusive optionaler wortgenauer Zeitmarker (`<mm:ss.xx>`).
-2. **LRCLIB Plain-Text**: falls nur ungetakteter Text vorhanden ist (wird als „ohne Zeitmarker“ angezeigt).
-3. **Lyrics.ovh**: letzter Fallback für ungetakteten Text.
+- **Tier 0:** manueller Pin / persistenter Cache (`lyrics-cache.json` im userData-Verzeichnis, 30 Tage positiv, 24 h negativ)
+- **Tier 1 (parallel, Early-Exit):** **LRCLIB** (LRC + Wortgenau, `get` exakt mit Album+Dauer), **AMLL** (TTML wortgenau, exakt per Spotify-ID oder Suche)
+- **Tier 2 (optional, kein Key):** **NetEase** (LRC/YRC), **Kugou** (LRC), **QQ Music** (LRC) – nur, wenn Tier 1 keinen hochwertigen Treffer liefert
+- **Tier 3 (Plain-Fallbacks):** **Lyrics.ovh**, **Genius** (nur mit `GENIUS_ACCESS_TOKEN`), **Musixmatch** (nur mit `MUSIXMATCH_API_KEY`, Tier 2)
 
-Gematcht wird über Titel, Artist(s), Album und Dauer (mit Ähnlichkeitsprüfung, damit nicht versehentlich ein gleichnamiger Songtext geladen wird). Dabei zählt die Dauer besonders: Nur Kandidaten mit exakt passender Dauer stammen mit hoher Wahrscheinlichkeit von derselben Master-Version. Eine automatische Verschiebung der Zeitmarken anhand der Dauer-Differenz wird bewusst **nicht** vorgenommen – sie hat sich als unzuverlässig erwiesen (Differenzen stammen oft von Master/Outro/Metadaten, nicht von Intro-Padding); dafür gibt es den manuellen Offset. Für den letzten Rest lässt sich der Text mit `,`/`.` (50 ms, mit `Shift` 250 ms), dem Slider oder den Buttons im Karaoke-Footer verschieben; `0` setzt den Offset zurück. Der Wert ist global (Einstellungen → Karaoke-Zeitversatz), wird gespeichert und bleibt beim Songwechsel immer auf derselben Position. Ergebnisse werden im Main-Prozess 6 Stunden gecacht; im Demo-Modus kommen lokale Fixtures mit Wort-Zeitmarkern zum Einsatz. Für Karaoke wird eine Internetverbindung benötigt; Ladefehler und fehlende Texte werden im Overlay angezeigt und können per Button neu geladen werden.
+Gematcht wird mit einem nachvollziehbaren Score (0–1: Titel 0,34 · Artist 0,26 · Album 0,08 · Dauer 0,22 · Sync-Qualität 0,10) plus Gates: synchronisierte Kandidaten mit >12 s Dauer-Abweichung, Versions-Mismatch (Live/Remix/Acoustic/Sped-Up/Slowed vs. Studio), falscher Artist oder Garbage-Text (Dummy-Meldungen, reine Credits, kaputte Kodierung) werden verworfen – lieber sauberer Plain-Text als ein Fehltreffer. Davor werden Metadaten normalisiert (Feat-/Remaster-/Radio-Edit-Zusätze entfernt, aber als Flags behalten; Umlaut-Varianten `ä→ae` etc.; Multi-Artist-Splitting) und in einem 4-stufigen Query-Wasserfall gesucht. Jeder Provider läuft mit eigenem Timeout, Fehler-Isolation und Circuit-Breaker (pausiert nach Fehlern/429). Beim Skippen bricht eine neue Anfrage die alte ab – es werden nie Lyrics des vorherigen Songs gezeigt. Instrumentale Tracks liefern explizit `status: 'instrumental'`.
+
+Für manuelle Auswahl stehen `getLyricsCandidates(query)` (sortierte Kandidaten mit Score/Dauer-Diff/Vorschau), `pinLyricsCandidate(trackId, candidateId)` und `clearPinnedLyrics(trackId)` über die IPC-API bereit, dazu `getLyricsOffsetMs`/`setLyricsOffsetMs` pro Track. Der globale Karaoke-Offset (Einstellungen) bleibt davon unverändert bestehen; eine automatische Verschiebung anhand der Dauer-Differenz wird bewusst **nicht** vorgenommen. Für den letzten Rest lässt sich der Text mit `,`/`.` verschieben; `0` setzt zurück. Im Demo-Modus kommen lokale Fixtures zum Einsatz. Für Karaoke wird eine Internetverbindung benötigt; „Erneut suchen“ umgeht jetzt den Cache (`forceRefresh`).
+
+Optionale Env-Variablen (Main-Prozess): `PARTYFY_LYRICS_DISABLE=netease,qq,…`, `PARTYFY_LYRICS_ENABLE_ONLY=lrclib,amll`, `PARTYFY_LYRICS_TIMEOUT_MS=4500`, `MUSIXMATCH_API_KEY=…`, `GENIUS_ACCESS_TOKEN=…`.
 
 Die Hintergrundfarbe des Now-Playing-Screens wird aus dem aktuellen Cover abgeleitet (Canvas, mit Hash-Fallback), bleibt aber dezent im Spotify-Grün/Schwarz-Rahmen. Der Bildschirm bleibt per `powerSaveBlocker` wach.
 
@@ -116,7 +121,7 @@ npm run dev        # Vite-Hot-Reload + Electron
 Aufbau:
 
 ```
-src/main/        Electron main: Fenster/Kiosk, Settings, IPC, SoloistBridge (WS + Normalisierung), lyrics.ts (LRCLIB/Lyrics.ovh + LRC-Parser + Cache)
+src/main/        Electron main: Fenster/Kiosk, Settings, IPC, SoloistBridge (WS + Normalisierung), lyrics.ts + lyrics/ (Multi-Source-Lyrics-Pipeline: Provider, Normalisierung, Scoring, LRC-Parser, Cache, Orchestrierung)
 src/preload/     schmale Bridge (contextIsolation, kein Node im Renderer)
 src/renderer/    React + Framer Motion: Screens, Komponenten, Hooks, Spotify-Style-CSS
 src/shared/      Typen für Main/Preload/Renderer
