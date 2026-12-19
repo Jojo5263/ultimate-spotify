@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { Settings } from '../shared/types'
+import type { Settings, SustainFrameData, SustainRegionData } from '../shared/types'
 
 /**
  * Audio-Visualizer-Datenquelle: nimmt den Monitor der Standard-Senke
@@ -124,6 +124,73 @@ export function computeKickLevel(samples: Float32Array): number {
   return computeBandsAndKick(samples).kick
 }
 
+const BIN_WIDTH_HZ = SAMPLE_RATE / FFT_SIZE
+// Sustain-Regionen als Bin-Bereiche (2048er-FFT, Binbreite ≈10,8 Hz).
+// Energie-Skalen pro Region empirisch kalibriert (Sinus .4/.9 vs. Rauschen):
+// breite Regionen verdünnen die RMS-Magnitude tonaler Peaks entsprechend.
+const SUSTAIN_REGIONS = {
+  bass: { fromHz: 30, toHz: 120, energyScale: 8 },
+  lead: { fromHz: 180, toHz: 2500, energyScale: 55 },
+  pad: { fromHz: 2000, toHz: 8000, energyScale: 80 }
+} as const
+
+/**
+ * Sustain-Features je Region aus denselben FFT-Magnituden wie die Bänder:
+ * Energie (RMS-Magnitude), Spectral Flatness (geometrisches/arithmetisches
+ * Mittel), Crest Factor (Peak/Mittel) und Peak-Frequenz mit parabolischer
+ * Interpolation. Pure Funktion (testbar, Skalierung empirisch kalibriert).
+ */
+export function computeSustainFeatures(samples: Float32Array): SustainFrameData {
+  const framed = new Float32Array(FFT_SIZE)
+  const limit = Math.min(samples.length, FFT_SIZE)
+  for (let i = 0; i < limit; i += 1) framed[i] = samples[i] * WINDOW[i]
+  const magnitudes = fftMagnitudes(framed)
+
+  const region = (name: keyof typeof SUSTAIN_REGIONS, withPeak: boolean): SustainRegionData => {
+    const cfg = SUSTAIN_REGIONS[name]
+    const from = Math.max(1, Math.floor(cfg.fromHz / BIN_WIDTH_HZ))
+    const to = Math.min(magnitudes.length - 1, Math.ceil(cfg.toHz / BIN_WIDTH_HZ))
+    let sum = 0
+    let sumSq = 0
+    let logSum = 0
+    let peak = 0
+    let peakBin = from
+    for (let i = from; i <= to; i += 1) {
+      const m = magnitudes[i]
+      sum += m
+      sumSq += m * m
+      logSum += Math.log(m + 1e-9)
+      if (m > peak) {
+        peak = m
+        peakBin = i
+      }
+    }
+    const count = Math.max(1, to - from + 1)
+    const mean = sum / count
+    const rms = Math.sqrt(sumSq / count)
+    const geoMean = Math.exp(logSum / count)
+    const flatness = mean > 0 ? Math.min(1, geoMean / mean) : 1
+    const crest = mean > 0 ? peak / mean : 0
+    const energy = Math.max(0, Math.min(1, rms * cfg.energyScale))
+    let peakFreq: number | undefined
+    if (withPeak) {
+      const a = magnitudes[Math.max(0, peakBin - 1)] ?? 0
+      const b = magnitudes[peakBin] ?? 0
+      const c = magnitudes[Math.min(magnitudes.length - 1, peakBin + 1)] ?? 0
+      const denom = a - 2 * b + c
+      const offset = Math.abs(denom) > 1e-12 ? Math.max(-1, Math.min(1, (0.5 * (a - c)) / denom)) : 0
+      peakFreq = (peakBin + offset) * BIN_WIDTH_HZ
+    }
+    return withPeak ? { energy, flatness, crest, peakFreq } : { energy, flatness, crest }
+  }
+
+  return {
+    bass: region('bass', true),
+    lead: region('lead', true),
+    pad: region('pad', false)
+  }
+}
+
 /**
  * RMS-Pegel (0..~1) aus PCM-Samples. Pure Funktion (testbar).
  * Dient der Karaoke-Sync-Engine als Gesamtenergie neben den 24 Bändern.
@@ -139,6 +206,7 @@ export type VisualizerFrameData = {
   bands: number[]
   rms: number
   kick: number
+  sustain: SustainFrameData
   seq: number
   /** Wall-Clock (Date.now) des Fensterzentrums im PCM-Strom. */
   captureTsMs: number
@@ -203,6 +271,7 @@ export class VisualizerService {
         }
         const frameSamples = samples.subarray(0, HOP_SIZE)
         const { bands, kick } = computeBandsAndKick(samples)
+        const sustain = computeSustainFeatures(samples)
         // Aufnahmezeit des Fensterzentrums: Alles, was nach dem Zentrum
         // schon gelesen wurde, ist genau so alt.
         const centerSample = this.bufferStartSample + FFT_SIZE / 2
@@ -212,6 +281,7 @@ export class VisualizerService {
           bands,
           rms: computeRms(frameSamples),
           kick,
+          sustain,
           seq: this.frameSeq,
           captureTsMs: Date.now() - ageMs,
           sentAtMs: 0
@@ -245,6 +315,11 @@ export class VisualizerService {
       bands: new Array(BAND_COUNT).fill(0),
       rms: 0,
       kick: 0,
+      sustain: {
+        bass: { energy: 0, flatness: 1, crest: 0, peakFreq: 0 },
+        lead: { energy: 0, flatness: 1, crest: 0, peakFreq: 0 },
+        pad: { energy: 0, flatness: 1, crest: 0 }
+      },
       seq: this.frameSeq,
       captureTsMs: now,
       sentAtMs: now

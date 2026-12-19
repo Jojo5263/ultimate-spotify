@@ -1,3 +1,4 @@
+import type { SustainFrameData } from '@shared/types'
 import { clamp01, clampVisualOffsetMs, clampBeatDivision, clampFixedBpm, clampVisualSensitivity } from './config.ts'
 
 /**
@@ -62,6 +63,32 @@ export type AudioState = BandFeatures & {
   triggerFloat: number
   /** Sicherheit des Phase-Trackers 0..1 (1 = Beat-Anker sitzt exakt). */
   phaseConfidence: number
+  /** Aktuell wird ein Ton gehalten (irgendeines der Sustain-Bänder). */
+  isHolding: boolean
+  /** Haltende Energie pro Band 0..1. */
+  bassHold: number
+  leadHold: number
+  padHold: number
+  /** Gesamtstärke des gehaltenen Tons 0..1. */
+  holdIntensity: number
+  /** Dauer des aktuellen Holds in ms (0 wenn kein Hold). */
+  holdDurationMs: number
+  /** Spannungssättigung 1−exp(−t/1,5s) 0..1 (nur während Hold). */
+  holdTension: number
+  /** Log-normierte Tonhöhe des dominanten Holds 0..1 (30 Hz–2,5 kHz). */
+  holdPitchNorm: number
+  /** Vibrato-Stärke 0..1 (~4–7-Hz-Schwankung während Hold). */
+  holdVibrato: number
+  /** Abklingender Puls nach dem Loslassen eines langen Tons (>700 ms). */
+  holdReleasePulse: number
+  /** Alter des letzten Release in ms (groß, wenn keines war). */
+  holdReleaseAgeMs: number
+  /** In diesem Update endete ein langer Ton genau einmal. */
+  holdReleased: boolean
+  /** Weicher Nachhall-Faktor nach Hold-Ende 0..1. */
+  holdTail: number
+  /** Karaoke-Zusatzsignal: lange Zeile/Pause läuft 0..1. */
+  lyricHold: number
   /** Geschätztes Tempo (BPM) oder null vor der ersten stabilen Schätzung. */
   bpm: number | null
   /** Woher die Signale kommen. */
@@ -138,6 +165,352 @@ export function emptyFeatures(): BandFeatures {
 
 type HistoryEntry = { t: number; f: BandFeatures }
 
+/* ------------------------------------------------------------------ */
+/* SustainTracker – haltende Töne (lange Noten) vs. kurze Transienten  */
+/* ------------------------------------------------------------------ */
+
+export type SustainRegionInput = {
+  energy: number
+  flatness: number
+  crest: number
+  peakFreq?: number
+}
+
+export type SustainRegions = {
+  bass: SustainRegionInput
+  lead: SustainRegionInput
+  pad: SustainRegionInput
+}
+
+export type HoldSnapshot = {
+  t: number
+  isHolding: boolean
+  bass: number
+  lead: number
+  pad: number
+  intensity: number
+  tension: number
+  durationMs: number
+  pitchNorm: number
+  vibrato: number
+  tail: number
+  releaseAt: number
+  releaseIntensity: number
+  releaseSeq: number
+}
+
+/** Schwellen/Hysterese-Werte des Sustain-Trackers (exportiert für Debug/Tests). */
+export const HOLD_CRITERIA = {
+  minHoldStartMs: 260,
+  holdGraceMs: 130,
+  releaseMinDurationMs: 700,
+  bands: {
+    bass: { energyAbs: 0.16, flatMax: 0.35, crestMin: 2.6 },
+    lead: { energyAbs: 0.14, flatMax: 0.45, crestMin: 3.2 },
+    pad: { energyAbs: 0.2, flatMax: 0.65, crestMin: 2.0 }
+  }
+} as const
+
+const PITCH_MIN_HZ = 30
+const PITCH_MAX_HZ = 2500
+
+/**
+ * Sustain-Regionen näherungsweise aus den 24 Pegelbändern ableiten
+ * (Fallback, wenn der Frame keine echten Sustain-Features trägt).
+ * Tonalitäts-Proxy über die Bandverteilung der Region.
+ */
+export function regionsFromBands(
+  bands: number[] | undefined | null,
+  features: BandFeatures
+): SustainRegions {
+  const list = bands ?? []
+  const region = (from: number, to: number, energy: number, peak: boolean): SustainRegionInput => {
+    let sum = 0
+    let logSum = 0
+    let peakV = 0
+    let peakI = from
+    for (let i = from; i <= to; i += 1) {
+      const v = clamp01(list[i] ?? 0) + 0.01
+      sum += v
+      logSum += Math.log(v)
+      if (v > peakV) {
+        peakV = v
+        peakI = i
+      }
+    }
+    const count = Math.max(1, to - from + 1)
+    const mean = sum / count
+    const geo = Math.exp(logSum / count)
+    const flatness = mean > 0 ? Math.min(1, geo / mean) : 1
+    const crest = mean > 0 ? peakV / mean : 0
+    if (!peak) return { energy, flatness, crest }
+    const peakFreq = 21.5 * Math.pow(11025 / 21.5, (peakI + 0.5) / 24)
+    return { energy, flatness, crest, peakFreq }
+  }
+  return {
+    bass: region(0, 7, features.bass, true),
+    lead: region(8, 17, features.mid, true),
+    pad: region(18, 23, features.high, false)
+  }
+}
+
+export function pitchToNorm(freqHz: number): number {
+  if (!freqHz || freqHz <= 0) return 0
+  const f = Math.max(PITCH_MIN_HZ, Math.min(PITCH_MAX_HZ, freqHz))
+  return Math.log(f / PITCH_MIN_HZ) / Math.log(PITCH_MAX_HZ / PITCH_MIN_HZ)
+}
+
+type BandName = 'bass' | 'lead' | 'pad'
+
+type BandHoldState = {
+  avgEnergy: number
+  prevEnergy: number
+  candidateSince: number | null
+  holding: boolean
+  holdStartAt: number
+  belowSince: number | null
+  intensity: number
+}
+
+function createBandState(): BandHoldState {
+  return {
+    avgEnergy: 0,
+    prevEnergy: 0,
+    candidateSince: null,
+    holding: false,
+    holdStartAt: 0,
+    belowSince: null,
+    intensity: 0
+  }
+}
+
+const EMPTY_SNAPSHOT: HoldSnapshot = {
+  t: 0,
+  isHolding: false,
+  bass: 0,
+  lead: 0,
+  pad: 0,
+  intensity: 0,
+  tension: 0,
+  durationMs: 0,
+  pitchNorm: 0,
+  vibrato: 0,
+  tail: 0,
+  releaseAt: -1e9,
+  releaseIntensity: 0,
+  releaseSeq: 0
+}
+
+/**
+ * Erkennt haltende Töne pro Band über drei gleichzeitige Kriterien:
+ * ausreichende Energie (absolut + relativ zum Running-Average), niedriger
+ * Level-Flux (Stabilität) und Tonalität (niedrige Spectral Flatness +
+ * hoher Crest Factor). Hysterese: Start erst nach durchgehend erfüllten
+ * Kriterien für `minHoldStartMs`, Ende erst nach `holdGraceMs` Unterschreitung.
+ * Zusätzlich: dominante Pitch (log-normiert), Vibrato (4–7-Hz-Wackeln als
+ * Abweichung von der langsamen Pitch-/Amplituden-Hüllkurve), Release-Impuls
+ * und weicher Release-Tail.
+ */
+export class SustainTracker {
+  private readonly bands: Record<BandName, BandHoldState> = {
+    bass: createBandState(),
+    lead: createBandState(),
+    pad: createBandState()
+  }
+  private snapshots: HoldSnapshot[] = []
+  private lastPushAt: number | null = null
+  private releaseSeq = 0
+  private lastReleaseAt = -1e9
+  private lastReleaseIntensity = 0
+  private pitchNormSmooth = 0
+  private pitchSlow = 0
+  private pitchVar = 0
+  private ampSlow = 0
+  private vibrato = 0
+
+  reset(): void {
+    this.bands.bass = createBandState()
+    this.bands.lead = createBandState()
+    this.bands.pad = createBandState()
+    this.snapshots = []
+    this.lastPushAt = null
+    this.releaseSeq = 0
+    this.lastReleaseAt = -1e9
+    this.lastReleaseIntensity = 0
+    this.pitchNormSmooth = 0
+    this.pitchSlow = 0
+    this.pitchVar = 0
+    this.ampSlow = 0
+    this.vibrato = 0
+  }
+
+  push(regions: SustainRegions, nowMs: number): void {
+    const dtSec =
+      this.lastPushAt === null ? 0.025 : Math.max(0.001, Math.min(0.25, (nowMs - this.lastPushAt) / 1000))
+    this.lastPushAt = nowMs
+
+    const names: BandName[] = ['bass', 'lead', 'pad']
+    for (const name of names) {
+      const r = regions[name]
+      const cfg = HOLD_CRITERIA.bands[name]
+      const st = this.bands[name]
+      st.avgEnergy += (r.energy - st.avgEnergy) * (1 - Math.exp(-dtSec / 3))
+      const flux = Math.abs(r.energy - st.prevEnergy) / (r.energy + st.prevEnergy + 0.05)
+      st.prevEnergy = r.energy
+
+      const tonal = r.flatness <= cfg.flatMax && r.crest >= cfg.crestMin
+      const energyOk = r.energy >= cfg.energyAbs && r.energy >= st.avgEnergy * 0.8
+      const stable = flux <= 0.5
+      const criteria = tonal && energyOk && stable
+
+      if (criteria) {
+        if (st.candidateSince === null) st.candidateSince = nowMs
+        st.belowSince = null
+        if (!st.holding && nowMs - st.candidateSince >= HOLD_CRITERIA.minHoldStartMs) {
+          st.holding = true
+          st.holdStartAt = st.candidateSince
+        }
+      } else if (st.holding) {
+        if (st.belowSince === null) st.belowSince = nowMs
+        if (nowMs - st.belowSince > HOLD_CRITERIA.holdGraceMs) {
+          const durationMs = nowMs - st.holdStartAt
+          const endIntensity = this.overallIntensity()
+          st.holding = false
+          st.candidateSince = null
+          st.belowSince = null
+          if (durationMs > HOLD_CRITERIA.releaseMinDurationMs) {
+            this.releaseSeq += 1
+            this.lastReleaseAt = nowMs
+            this.lastReleaseIntensity = endIntensity
+          }
+        }
+      } else {
+        st.candidateSince = null
+      }
+
+      const target = st.holding ? clamp01(r.energy * 1.15) : 0
+      const tau = target > st.intensity ? 0.09 : 0.22
+      st.intensity += (target - st.intensity) * (1 - Math.exp(-dtSec / tau))
+    }
+
+    this.domFreqs = {
+      bass: regions.bass.peakFreq ?? 0,
+      lead: regions.lead.peakFreq ?? 0
+    }
+    this.snapshots.push(this.buildSnapshot(nowMs, dtSec))
+    while (this.snapshots.length > 2 && this.snapshots[0].t < nowMs - 3000) {
+      this.snapshots.shift()
+    }
+  }
+
+  private overallIntensity(): number {
+    return Math.max(this.bands.bass.intensity, this.bands.lead.intensity, this.bands.pad.intensity)
+  }
+
+  private buildSnapshot(nowMs: number, dtSec: number): HoldSnapshot {
+    const holdingBands = (['bass', 'lead', 'pad'] as BandName[]).filter((n) => this.bands[n].holding)
+    const isHolding = holdingBands.length > 0
+    const intensity = isHolding ? this.overallIntensity() : 0
+    let durationMs = 0
+    if (isHolding) {
+      const start = Math.min(...holdingBands.map((n) => this.bands[n].holdStartAt))
+      durationMs = Math.max(0, nowMs - start)
+    }
+    const tension = isHolding ? 1 - Math.exp(-(durationMs / 1000) / 1.5) : 0
+
+    // Dominante Pitch: Lead bevorzugt, sonst Bass. Roh-Norm für Vibrato
+    // (ungeglättet), geglättete Norm für die Ausgabe.
+    const lead = this.bands.lead
+    const bass = this.bands.bass
+    const domFreq =
+      lead.holding || lead.intensity >= bass.intensity
+        ? this.domFreqOf('lead')
+        : this.domFreqOf('bass')
+    const rawNorm = domFreq > 0 ? pitchToNorm(domFreq) : this.pitchNormSmooth
+    if (domFreq > 0) {
+      this.pitchNormSmooth += (rawNorm - this.pitchNormSmooth) * (1 - Math.exp(-dtSec / 0.15))
+    }
+
+    // Vibrato: Abweichung der Roh-Pitch von der langsamen Hüllkurve
+    // (plus Amplituden-Wackeln des Gesamtpegels).
+    if (isHolding) {
+      if (this.pitchSlow === 0) this.pitchSlow = rawNorm
+      this.pitchSlow += (rawNorm - this.pitchSlow) * (1 - Math.exp(-dtSec / 0.8))
+      const dev = rawNorm - this.pitchSlow
+      this.pitchVar += (dev * dev - this.pitchVar) * 0.05
+      if (this.ampSlow === 0) this.ampSlow = intensity
+      this.ampSlow += (intensity - this.ampSlow) * (1 - Math.exp(-dtSec / 0.8))
+      const ampDev = Math.abs(intensity - this.ampSlow) / (this.ampSlow + 0.15)
+      const target = clamp01(Math.max(Math.sqrt(this.pitchVar) * 36, ampDev * 1.1))
+      this.vibrato += (target - this.vibrato) * 0.08
+    } else {
+      this.vibrato *= Math.exp(-dtSec / 0.3)
+      this.pitchSlow = rawNorm
+      this.pitchVar = 0
+      this.ampSlow = intensity
+    }
+
+    const tail = isHolding
+      ? 1
+      : this.lastReleaseAt > -1e8
+        ? this.lastReleaseIntensity * Math.exp(-(nowMs - this.lastReleaseAt) / 500)
+        : 0
+
+    return {
+      t: nowMs,
+      isHolding,
+      bass: bass.intensity,
+      lead: lead.intensity,
+      pad: this.bands.pad.intensity,
+      intensity,
+      tension,
+      durationMs,
+      pitchNorm: this.pitchNormSmooth,
+      vibrato: clamp01(this.vibrato),
+      tail: clamp01(tail),
+      releaseAt: this.lastReleaseAt,
+      releaseIntensity: this.lastReleaseIntensity,
+      releaseSeq: this.releaseSeq
+    }
+  }
+
+  private domFreqOf(name: 'bass' | 'lead'): number {
+    return this.domFreqs[name]
+  }
+  private domFreqs = { bass: 0, lead: 0 }
+
+  /** Hold-Signal zum Anzeigezeitpunkt (lookahead: Sample-Zeit = now − Offset). */
+  sample(nowMs: number, offsetMs: number): HoldSnapshot {
+    const snaps = this.snapshots
+    if (snaps.length === 0) return { ...EMPTY_SNAPSHOT, t: nowMs }
+    const target = nowMs - Math.max(0, offsetMs)
+    let idx = snaps.length - 1
+    while (idx > 0 && snaps[idx].t > target) idx -= 1
+    const a = snaps[idx]
+    if (idx >= snaps.length - 1 || a.t >= target) return a
+    const b = snaps[idx + 1]
+    const span = Math.max(1, b.t - a.t)
+    const k = Math.max(0, Math.min(1, (target - a.t) / span))
+    return {
+      t: target,
+      isHolding: a.isHolding,
+      bass: a.bass + (b.bass - a.bass) * k,
+      lead: a.lead + (b.lead - a.lead) * k,
+      pad: a.pad + (b.pad - a.pad) * k,
+      intensity: a.intensity + (b.intensity - a.intensity) * k,
+      tension: a.tension + (b.tension - a.tension) * k,
+      durationMs: a.durationMs + (b.durationMs - a.durationMs) * k,
+      pitchNorm: a.pitchNorm + (b.pitchNorm - a.pitchNorm) * k,
+      vibrato: a.vibrato + (b.vibrato - a.vibrato) * k,
+      tail: a.tail + (b.tail - a.tail) * k,
+      releaseAt: a.releaseAt,
+      releaseIntensity: a.releaseIntensity,
+      releaseSeq: a.releaseSeq
+    }
+  }
+
+}
+
 export type AudioEngineOptions = {
   offsetMs?: number
   attackSec?: number
@@ -182,6 +555,12 @@ export class AudioReactiveEngine {
   private phaseConfidence = 0
   private kickWindow: number[] = []
   private prevKick: number | null = null
+
+  // Sustain-Tracking (haltende Töne) + Lyrics-Zusatzsignal.
+  private readonly tracker = new SustainTracker()
+  private consumedReleaseSeq = 0
+  private lyricHoldTarget = false
+  private lyricHoldSmooth = 0
 
   // Takt-/Techno-Erweiterungen: 4/4-Bar, Impact, Drop/Breakdown.
   private barBeatCount = 0
@@ -268,6 +647,10 @@ export class AudioReactiveEngine {
     this.phaseConfidence = 0
     this.kickWindow = []
     this.prevKick = null
+    this.tracker.reset()
+    this.consumedReleaseSeq = 0
+    this.lyricHoldTarget = false
+    this.lyricHoldSmooth = 0
     this.barBeatCount = 0
     this.lastBarBeat = 0
     this.lastImpact = 0
@@ -289,16 +672,33 @@ export class AudioReactiveEngine {
     this.lyricPulseAt = nowMs
   }
 
+  /** Karaoke-Zusatzsignal: lange Zeile/Pause aktiv (sanftes Zusatzsignal). */
+  setLyricHold(active: boolean): void {
+    this.lyricHoldTarget = active
+  }
+
   /**
    * Neuen Audio-Frame einspeisen. Beat-Erkennung läuft hier auf der
    * (undelayed) Rohsequenz; der erkannte Beat wird um den Sync-Offset
    * verschoben in die Warteschlange gelegt.
    */
-  pushFrame(bands: number[] | undefined | null, rms: number | undefined, nowMs: number, kickLevel?: number): void {
+  pushFrame(
+    bands: number[] | undefined | null,
+    rms: number | undefined,
+    nowMs: number,
+    kickLevel?: number,
+    sustain?: SustainFrameData
+  ): void {
     const features = bandsToFeatures(bands, rms)
     this.lastPushAt = nowMs
     this.history.push({ t: nowMs, f: features })
     this.pruneHistory(nowMs)
+    this.tracker.push(
+      sustain
+        ? { bass: sustain.bass, lead: sustain.lead, pad: sustain.pad }
+        : regionsFromBands(bands, features),
+      nowMs
+    )
 
     if (features.energy > SILENCE_ENERGY) {
       this.silentSince = null
@@ -624,6 +1024,19 @@ export class AudioReactiveEngine {
       this.lastDownbeatAt === -Infinity ? 0 : Math.exp(-(leadNow - this.lastDownbeatAt) / 260)
     const lyricPulse = this.lyricPulseAt === -Infinity ? 0 : Math.exp(-(nowMs - this.lyricPulseAt) / 650)
 
+    // Sustain-Signal (die Taktteilung/Offset-Verzögerung gilt mit).
+    const hold = this.tracker.sample(nowMs, delay)
+    let holdReleased = false
+    if (hold.releaseSeq > this.consumedReleaseSeq) {
+      this.consumedReleaseSeq = hold.releaseSeq
+      holdReleased = true
+    }
+    const holdReleaseAgeMs =
+      hold.releaseAt > -1e8 ? Math.max(0, nowMs - delay - hold.releaseAt) : 1e9
+    const holdReleasePulse = clamp01(hold.releaseIntensity * Math.exp(-Math.min(holdReleaseAgeMs, 10000) / 600))
+    this.lyricHoldSmooth +=
+      ((this.lyricHoldTarget ? 1 : 0) - this.lyricHoldSmooth) * (1 - Math.exp(-dt / 0.4))
+
     return {
       ...this.env,
       beat,
@@ -643,6 +1056,20 @@ export class AudioReactiveEngine {
       triggerPulse: clamp01(triggerPulse),
       triggerFloat,
       phaseConfidence: this.fixedBpm > 0 ? 1 : clamp01(this.phaseConfidence),
+      isHolding: hold.isHolding,
+      bassHold: clamp01(hold.bass),
+      leadHold: clamp01(hold.lead),
+      padHold: clamp01(hold.pad),
+      holdIntensity: clamp01(hold.intensity),
+      holdDurationMs: hold.durationMs,
+      holdTension: clamp01(hold.tension),
+      holdPitchNorm: clamp01(hold.pitchNorm),
+      holdVibrato: clamp01(hold.vibrato),
+      holdReleasePulse,
+      holdReleaseAgeMs,
+      holdReleased,
+      holdTail: clamp01(hold.tail),
+      lyricHold: clamp01(this.lyricHoldSmooth),
       bpm: this.fixedBpm > 0 ? this.fixedBpm : this.bpmSmooth,
       source: w > 0.5 ? 'live' : 'ambient',
       lyricPulse: clamp01(lyricPulse),

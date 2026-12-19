@@ -422,12 +422,24 @@ export class SpriteArena implements VisualScene {
       const squashX = 1 / Math.max(0.6, inst.squashY)
       const flip = (fig.flipX ? -1 : 1) * (inst.mirrorFlip ? -1 : 1)
       const scaleX = flip * squashX * pop
-      const scaleY = inst.squashY * pop
+      // Gehaltener Ton: Figuren schweben statt zu hüpfen – Aufstieg mit der
+      // Tonhöhe, dezente Streckung, feines Vibrato-Wackeln. Reiner
+      // Render-Offset: Die Sprung-Physik (Echtzeit-Uhr) bleibt unberührt,
+      // beim Zurücksetzen des Tons fallen die Figuren nahtlos in den Takt.
+      const holdStrength = clamp01(Math.max(audio.leadHold ?? 0, audio.padHold ?? 0) * (fx.holdScale ?? 1))
+      const holdLiftAmt = Math.max(
+        holdStrength * (0.35 + 0.65 * clamp01(audio.holdTension ?? 0)),
+        clamp01(audio.holdTail ?? 0) * (fx.holdScale ?? 1) * 0.5
+      )
+      const liftPx = holdLiftAmt * fh * (0.25 + 0.55 * clamp01(audio.holdPitchNorm ?? 0)) * fig.jumpStrength
+      const wobble = Math.sin(this.time * 34 + inst.phase * 6.28) * 2.5 * clamp01(audio.holdVibrato ?? 0) * holdLiftAmt
+      const scaleY = inst.squashY * pop * (1 + 0.1 * holdLiftAmt)
       const bob = fig.motionStyle === 'float' ? Math.sin(this.time * 1.3 + inst.phase * 6.28) * fh * 0.04 : 0
       // Auf der Bühne steht die Figur mit den „Füßen“ auf der Linie (Anker = Mitte → hochsetzen).
       const groundOffset =
         fx.formation === 'stage' || fx.formation === 'mirror' ? fh * 0.42 : 0
-      const drawY = inst.y + bob - groundOffset
+      const drawY = inst.y + bob - groundOffset - liftPx
+      const drawX = inst.x + wobble
 
       // Schatten auf der Bühnenlinie (Bühne/Spiegel)
       if (fx.formation === 'stage' || fx.formation === 'mirror') {
@@ -436,7 +448,7 @@ export class SpriteArena implements VisualScene {
         ctx.save()
         ctx.fillStyle = cssColor(fx.palette.accent, 0.16 + 0.2 * shadowScale)
         ctx.beginPath()
-        ctx.ellipse(inst.x, groundY + fh * 0.06, fw * 0.34 * (0.6 + 0.4 * shadowScale), fh * 0.05, 0, 0, Math.PI * 2)
+        ctx.ellipse(drawX, groundY + fh * 0.06, fw * 0.34 * (0.6 + 0.4 * shadowScale), fh * 0.05, 0, 0, Math.PI * 2)
         ctx.fill()
         ctx.restore()
       }
@@ -446,19 +458,28 @@ export class SpriteArena implements VisualScene {
         if (el) {
           el.style.width = `${fw}px`
           el.style.height = `${fh}px`
-          el.style.transform = `translate3d(${inst.x - fw / 2}px, ${drawY - fh / 2}px, 0) rotate(${inst.rot}rad) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`
+          el.style.transform = `translate3d(${drawX - fw / 2}px, ${drawY - fh / 2}px, 0) rotate(${inst.rot}rad) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`
           el.style.opacity = '1'
+          // Aura beim Schweben: Cover-Farb-Wurfschatten wächst mit dem Hold.
+          if (holdLiftAmt > 0.05) {
+            el.style.filter = `drop-shadow(0 10px 18px ${cssColor(fx.palette.accent, 0.25 + 0.4 * holdLiftAmt)})`
+          } else if (!fx.gentle || fx.concert) {
+            el.style.filter = `drop-shadow(0 8px 16px ${cssColor(fx.palette.accent, 0.4)})`
+          } else {
+            el.style.filter = ''
+          }
         }
         continue
       }
 
       ctx.save()
-      ctx.translate(inst.x, drawY)
+      ctx.translate(drawX, drawY)
       ctx.rotate(inst.rot)
       ctx.scale(scaleX, scaleY)
-      if (!fx.gentle || fx.concert) {
+      if (!fx.gentle || fx.concert || holdLiftAmt > 0.25) {
         ctx.shadowColor = cssColor(fx.palette.accent, 0.45)
-        ctx.shadowBlur = Math.min(30, fw * 0.14)
+        ctx.shadowBlur =
+          holdLiftAmt > 0.25 ? Math.min(36, fw * (0.12 + 0.2 * holdLiftAmt)) : Math.min(30, fw * 0.14)
       }
       if (fig.kind === 'builtin' && fig.builtinId) {
         const colors = [fx.palette.primary, fx.palette.secondary, fx.palette.accent]

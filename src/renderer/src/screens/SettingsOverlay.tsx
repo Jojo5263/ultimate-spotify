@@ -4,12 +4,14 @@ import type { DisplayInfo, HubStatus, Settings, VisualFormation, VisualMode, Vis
 import { IconClose } from '../components/Icons'
 import { FigureManager } from '../visuals/FigureManager'
 import {
+  clamp01,
   clampBandGain,
   clampBeamScale,
   clampBeatDivision,
   clampFixedBpm,
   clampJumpScale,
   clampVisualDim,
+  clampVisualHoldScale,
   clampVisualIntensity,
   clampVisualOffsetMs,
   clampVisualPunch,
@@ -18,6 +20,13 @@ import {
   clampMaxFigures
 } from '../visuals/config'
 import { PRESET_PALETTES } from '../visuals/palette'
+import {
+  SustainTracker,
+  bandsToFeatures,
+  frameCapturePerfTime,
+  regionsFromBands,
+  type HoldSnapshot
+} from '../visuals/audioEngine'
 
 /**
  * Zeigt transparent, ob die Karaoke-Visuals gerade echtes Live-Audio
@@ -68,6 +77,71 @@ type Props = {
   settings: Settings
   onClose: () => void
   onOpenHub?: () => void
+}
+
+/**
+ * Live-Debug der Sustain-Erkennung: Bass-/Lead-/Pad-Hold-Balken, Spannung
+ * und geschätzte Tonhöhe – zum schnellen Anpassen der Schwellen an eigene Songs.
+ * Nutzt denselben Tracker wie die Engine (eigene lokale Instanz, kein Einfluss).
+ */
+function HoldDebug({ offsetMs }: { offsetMs: number }): React.JSX.Element {
+  const trackerRef = useRef<SustainTracker | null>(null)
+  if (!trackerRef.current) trackerRef.current = new SustainTracker()
+  const [snap, setSnap] = useState<HoldSnapshot | null>(null)
+  const offsetRef = useRef(offsetMs)
+  offsetRef.current = offsetMs
+
+  useEffect(() => {
+    const tracker = trackerRef.current as SustainTracker
+    const api = typeof window !== 'undefined' ? window.partyfy : undefined
+    let off: (() => void) | undefined
+    if (api && typeof api.onVisualizerFrame === 'function') {
+      off = api.onVisualizerFrame((f) => {
+        const regions = f.sustain
+          ? { bass: f.sustain.bass, lead: f.sustain.lead, pad: f.sustain.pad }
+          : regionsFromBands(f.bands, bandsToFeatures(f.bands, f.rms))
+        tracker.push(regions, frameCapturePerfTime(f, performance.now(), Date.now()))
+      })
+    } else if (api && typeof api.onVisualizerLevels === 'function') {
+      off = api.onVisualizerLevels((bands) => {
+        tracker.push(regionsFromBands(bands, bandsToFeatures(bands, undefined)), performance.now())
+      })
+    }
+    const timer = window.setInterval(() => {
+      setSnap(tracker.sample(performance.now(), offsetRef.current))
+    }, 150)
+    return () => {
+      window.clearInterval(timer)
+      off?.()
+    }
+  }, [])
+
+  const bar = (label: string, v: number): React.JSX.Element => (
+    <div className="sp-hold-debug-row">
+      <span>{label}</span>
+      <div className="sp-hold-debug-track">
+        <div className="sp-hold-debug-fill" style={{ width: `${Math.round(clamp01(v) * 100)}%` }} />
+      </div>
+      <b>{Math.round(clamp01(v) * 100)}%</b>
+    </div>
+  )
+  const pitchHz =
+    snap && snap.pitchNorm > 0.01 ? Math.round(30 * Math.pow(2500 / 30, snap.pitchNorm)) : null
+
+  return (
+    <div className="sp-hold-debug" aria-label="Sustain-Debug">
+      {bar('Bass-Hold', snap?.bass ?? 0)}
+      {bar('Lead-Hold', snap?.lead ?? 0)}
+      {bar('Pad-Hold', snap?.pad ?? 0)}
+      {bar('Spannung', snap?.tension ?? 0)}
+      <div className="sp-hold-debug-row">
+        <span>Tonhöhe</span>
+        <b className="sp-hold-debug-pitch">
+          {pitchHz ? `${pitchHz} Hz` : '—'} {snap?.isHolding ? '· hält' : ''}
+        </b>
+      </div>
+    </div>
+  )
 }
 
 export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.JSX.Element {
@@ -170,6 +244,7 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
         visualFixedBpm: clampFixedBpm(draft.visualFixedBpm),
         visualBeamScale: clampBeamScale(draft.visualBeamScale),
         visualJumpScale: clampJumpScale(draft.visualJumpScale),
+        visualHoldScale: clampVisualHoldScale(draft.visualHoldScale),
         visualPresetPalette: draft.visualPresetPalette ?? 'neon',
         visualFigureSet: draft.visualFigureSet ?? ''
       })
@@ -543,6 +618,24 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               Figuren-Sprungstärke · {clampJumpScale(draft.visualJumpScale).toFixed(1)}×
               <input type="range" min={0} max={2} step={0.1} value={clampJumpScale(draft.visualJumpScale)} onChange={(e) => update('visualJumpScale', Number(e.target.value))} style={{ width: '100%' }} />
             </label>
+
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Gehaltene Töne · {Math.round(clampVisualHoldScale(draft.visualHoldScale) * 100)} %
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={clampVisualHoldScale(draft.visualHoldScale)}
+                onChange={(e) => update('visualHoldScale', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+              <span className="sp-field-hint">
+                Wie stark lange Töne (Gesang, Gitarre, Pads, 808s) Ribbon-Licht, Spannungs-Zoom und schwebende
+                Figuren steuern. 0 % = aus.
+              </span>
+            </label>
+            <HoldDebug offsetMs={clampVisualOffsetMs(draft.visualOffsetMs)} />
 
             <label style={{ display: 'block', marginTop: 8 }}>
               Sync-Offset · {draft.visualOffsetMs && draft.visualOffsetMs > 0 ? '+' : ''}

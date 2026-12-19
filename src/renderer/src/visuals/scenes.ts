@@ -65,6 +65,8 @@ export type SceneFx = {
   jumpScale: number
   /** Laser-/Beam-Stärke (0–2). */
   beamScale: number
+  /** Reaktion auf gehaltene Töne (0–1, 0 = aus). */
+  holdScale: number
   formation: VisualFormation
   figures: ResolvedFigure[]
   maxFigures: number

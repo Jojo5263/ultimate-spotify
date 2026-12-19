@@ -91,12 +91,32 @@ export type VisualColorSource = 'cover' | 'preset'
  */
 export type VisualStyleProfile = 'balanced' | 'concert'
 
+/** Sustain-Regionen eines Audio-Frames (für haltende Töne). */
+export type SustainRegionData = {
+  /** Normalisierte Energie 0..1 (RMS-Magnitude der Region). */
+  energy: number
+  /** Spectral Flatness 0..1 (1 = rauschig/breitbandig, ~0 = tonal). */
+  flatness: number
+  /** Spectral Crest Factor (Peak/Mittel, tonal hoch, Rauschen niedrig). */
+  crest: number
+  /** Dominante Peak-Frequenz in Hz (parabolisch interpoliert), nur Bass/Lead. */
+  peakFreq?: number
+}
+
+export type SustainFrameData = {
+  bass: SustainRegionData
+  lead: SustainRegionData
+  pad: SustainRegionData
+}
+
 /** Ein Audio-Feature-Frame aus dem Main-Prozess (24 Pegelbänder + RMS + Kick-Hüllkurve). */
 export type VisualizerFrame = {
   bands: number[]
   rms: number
   /** Dedizierte Sub-Bass-Kick-Hüllkurve 0..1 (für präzise Onsets). */
   kick?: number
+  /** Sustain-/Tonalitäts-Features (haltende Töne, Vibrato, Pitch). */
+  sustain?: SustainFrameData
   /** Laufende Frame-Nummer aus dem Main-Prozess. */
   seq?: number
   /** Wall-Clock (Date.now) des Fensterzentrums im PCM-Strom. */
@@ -156,6 +176,8 @@ export type Settings = {
   visualBeamScale?: number
   /** Globale Sprungstärke der Figuren (0–2). */
   visualJumpScale?: number
+  /** Reaktion auf gehaltene Töne (0–1, 0 = aus). */
+  visualHoldScale?: number
   /** Farben aus dem Albumcover oder aus einer Preset-Palette. */
   visualColorSource?: VisualColorSource
   /** ID der Preset-Palette (nur bei visualColorSource='preset'). */

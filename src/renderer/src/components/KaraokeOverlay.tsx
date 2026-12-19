@@ -572,6 +572,11 @@ export function KaraokeOverlay({
         ) {
           if (next.highlightIndex !== indicesRef.current.highlightIndex) {
             visualStageRef.current?.pulseLyrics()
+            // Lange Zeile als sanftes Zusatzsignal für Hold-Effekte (audio-getrieben bleibt primär).
+            const actLine = next.highlightIndex >= 0 ? timedLines[next.highlightIndex] : null
+            visualStageRef.current?.setLyricHold(
+              Boolean(actLine?.text && actLine.endMs - actLine.timeMs > 6500)
+            )
           }
           indicesRef.current = next
           setCurrentIndex(next.currentIndex)

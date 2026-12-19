@@ -3421,6 +3421,57 @@ kbd {
   text-overflow: ellipsis;
 }
 
+/* Sustain-Debug-Balken (Einstellungen → Karaoke-Visuals) */
+.sp-hold-debug {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sp-hold-debug-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.78rem;
+}
+
+.sp-hold-debug-row > span {
+  width: 84px;
+  flex: 0 0 auto;
+  color: var(--muted, rgba(255, 255, 255, 0.6));
+  font-weight: 600;
+}
+
+.sp-hold-debug-row > b {
+  min-width: 42px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-hold-debug-track {
+  flex: 1 1 auto;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.sp-hold-debug-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--green, #1ed760);
+  transition: width 0.12s linear;
+}
+
+.sp-hold-debug-pitch {
+  text-align: left !important;
+}
+
 .sp-pin-panel {
   width: min(440px, 94vw);
 }

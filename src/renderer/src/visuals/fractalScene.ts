@@ -47,12 +47,22 @@ uniform float uBeatPhase;
 uniform float uBeatFloat;
 uniform float uDrop;
 uniform float uDownbeat;
+uniform float uHoldTension;
+uniform float uHoldPitch;
+uniform float uHoldVibrato;
+uniform float uHoldRelease;
+uniform float uReleaseAge;
+uniform float uBassHold;
+uniform float uLeadHold;
+uniform float uPadHold;
+uniform float uLyricHold;
+uniform float uHoldScale;
 uniform vec3 uColA;
 uniform vec3 uColB;
 uniform vec3 uColC;
 
 vec3 palette(float t) {
-  t = fract(t);
+  t = fract(t + uHoldPitch * 0.3 * uLeadHold * uHoldScale);
   vec3 col = mix(uColA, uColB, smoothstep(0.0, 0.45, t));
   col = mix(col, uColC, smoothstep(0.45, 0.75, t));
   col = mix(col, uColA, smoothstep(0.75, 1.0, t));
@@ -153,16 +163,42 @@ vec3 beams(vec2 uv) {
   return col * uConcert * uBeamScale * (0.7 + 0.9 * uBeat + uDrop * 1.2);
 }
 
+vec3 ribbons(vec2 uv) {
+  float flow = uTime * (0.6 + uHoldTension * 1.8);
+  float wPrev = 0.5 + 0.5 * sin(uv.y * 16.0 - flow * 2.2 + sin(uv.x * 3.0 + uTime * 0.7) * 1.6);
+  float band = wPrev * wPrev * wPrev;
+  float wAccent = 0.5 + 0.5 * sin(uv.y * 5.0 - flow + uv.x * 2.0);
+  float accent = wAccent * wAccent;
+  float edge = smoothstep(1.25, 0.35, abs(uv.x)) * smoothstep(1.05, 0.55, abs(uv.y));
+  vec3 col = palette(0.15 + uHoldPitch * 0.5) * band * 0.55 * edge;
+  col += uColC * accent * 0.18 * edge;
+  float amt = clamp(uLeadHold + uPadHold * 0.8, 0.0, 1.0) * uHoldScale;
+  return col * amt * (0.35 + 0.65 * uHoldTension) * (1.0 + uHoldRelease * 0.7) * (1.0 + uLyricHold * 0.25);
+}
+
 void main() {
   vec2 uv = (2.0 * gl_FragCoord.xy - uRes) / min(uRes.x, uRes.y);
   uv.y = -uv.y;
+  // Gehaltene Töne verformen den Raum: Bass = langsame Gravitationswelle,
+  // Lead = kontinuierlicher Zoom tiefer ins Muster (mit der Spannung wachsend).
+  vec2 huv = uv;
+  float hr = max(length(uv), 0.001);
+  huv += (uv / hr) * uBassHold * uHoldScale * 0.1 * sin(uTime * 0.8 + hr * 4.0);
+  huv *= 1.0 - uLeadHold * uHoldScale * uHoldTension * 0.18;
   vec3 col;
-  if (uPreset < 0.5) col = julia(uv);
-  else if (uPreset < 1.5) col = kaleido(uv);
-  else col = waves(uv);
+  if (uPreset < 0.5) col = julia(huv);
+  else if (uPreset < 1.5) col = kaleido(huv);
+  else col = waves(huv);
   col += beams(uv);
+  col += ribbons(uv);
+  // Vibrato-Shimmer: feines Flimmern synchron zur Stimmen-/Lead-Schwankung.
+  col *= 1.0 + uHoldVibrato * uHoldScale * uHoldTension * 0.22 * sin(uTime * 34.0 + uv.x * 18.0);
   col *= 1.0 + uConcert * 0.35;
   col *= uDim;
+  // Exhale-Ring beim Loslassen eines langen Tons: expandierende Welle.
+  float ringR = uReleaseAge * 0.55;
+  float ring = exp(-abs(length(uv) - ringR) * 7.0) * clamp(1.0 - uReleaseAge / 2.2, 0.0, 1.0);
+  col += (uColA + uColC) * 0.5 * ring * uHoldRelease * 1.4 * uHoldScale;
   // Konzert: Sättigungs-Boost + Downbeat-Flash, dazu dezentes Sidechain-Pumpen auf den Kick.
   float lum0 = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(vec3(lum0), col, 1.0 + uConcert * (0.7 * uDrop + 0.45 * uDownbeat));
@@ -306,7 +342,7 @@ export class FractalScene implements VisualScene {
     const loc = gl.getAttribLocation(program, 'aPos')
     gl.enableVertexAttribArray(loc)
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
-    const names = ['uRes', 'uTime', 'uBass', 'uMid', 'uHigh', 'uBeat', 'uEnergy', 'uPreset', 'uDim', 'uFlashCap', 'uLyric', 'uConcert', 'uBeamScale', 'uBeatPhase', 'uBeatFloat', 'uDrop', 'uDownbeat', 'uColA', 'uColB', 'uColC']
+    const names = ['uRes', 'uTime', 'uBass', 'uMid', 'uHigh', 'uBeat', 'uEnergy', 'uPreset', 'uDim', 'uFlashCap', 'uLyric', 'uConcert', 'uBeamScale', 'uBeatPhase', 'uBeatFloat', 'uDrop', 'uDownbeat', 'uHoldTension', 'uHoldPitch', 'uHoldVibrato', 'uHoldRelease', 'uReleaseAge', 'uBassHold', 'uLeadHold', 'uPadHold', 'uLyricHold', 'uHoldScale', 'uColA', 'uColB', 'uColC']
     this.uniforms = {}
     for (const name of names) this.uniforms[name] = gl.getUniformLocation(program, name)
   }
@@ -384,6 +420,17 @@ export class FractalScene implements VisualScene {
     if (u.uBeatFloat) gl.uniform1f(u.uBeatFloat, audio.triggerFloat ?? audio.beatFloat)
     if (u.uDrop) gl.uniform1f(u.uDrop, clamp01(audio.dropPulse * (fx.concert ? 1 : 0.3)))
     if (u.uDownbeat) gl.uniform1f(u.uDownbeat, clamp01(audio.downbeatPulse * (fx.concert ? 1 : 0.35)))
+    const hs = fx.holdScale ?? 1
+    if (u.uHoldScale) gl.uniform1f(u.uHoldScale, hs)
+    if (u.uHoldTension) gl.uniform1f(u.uHoldTension, clamp01(audio.holdTension) * hs)
+    if (u.uHoldPitch) gl.uniform1f(u.uHoldPitch, clamp01(audio.holdPitchNorm))
+    if (u.uHoldVibrato) gl.uniform1f(u.uHoldVibrato, clamp01(audio.holdVibrato) * hs)
+    if (u.uHoldRelease) gl.uniform1f(u.uHoldRelease, clamp01(audio.holdReleasePulse) * hs)
+    if (u.uReleaseAge) gl.uniform1f(u.uReleaseAge, Math.min(10, (audio.holdReleaseAgeMs ?? 1e9) / 1000))
+    if (u.uBassHold) gl.uniform1f(u.uBassHold, clamp01(audio.bassHold ?? 0))
+    if (u.uLeadHold) gl.uniform1f(u.uLeadHold, clamp01(audio.leadHold ?? 0))
+    if (u.uPadHold) gl.uniform1f(u.uPadHold, clamp01(audio.padHold ?? 0))
+    if (u.uLyricHold) gl.uniform1f(u.uLyricHold, clamp01(audio.lyricHold ?? 0))
     if (u.uColA) gl.uniform3f(u.uColA, fx.palette.primary[0], fx.palette.primary[1], fx.palette.primary[2])
     if (u.uColB) gl.uniform3f(u.uColB, fx.palette.secondary[0], fx.palette.secondary[1], fx.palette.secondary[2])
     if (u.uColC) gl.uniform3f(u.uColC, fx.palette.accent[0], fx.palette.accent[1], fx.palette.accent[2])
@@ -435,6 +482,33 @@ export class FractalScene implements VisualScene {
       ctx.stroke()
     }
     ctx.restore()
+
+    // Gehaltene Töne im 2D-Fallback: fließende Lichtbänder über den Hintergrund.
+    const holdAmt =
+      Math.min(1, Math.max(audio.leadHold ?? 0, (audio.padHold ?? 0) * 0.8)) *
+      (fx.holdScale ?? 1) *
+      (0.35 + 0.65 * clamp01(audio.holdTension ?? 0))
+    if (holdAmt > 0.02) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, 0, w, h)
+      ctx.clip()
+      for (let b = 0; b < 3; b += 1) {
+        ctx.beginPath()
+        for (let x = 0; x <= w; x += 16) {
+          const y =
+            h * (0.3 + b * 0.2) +
+            Math.sin((x / w) * 9 - this.time * (1.2 + b * 0.4) + b * 1.7) * h * 0.03
+          if (x === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        }
+        const colr = b === 0 ? fx.palette.primary : b === 1 ? fx.palette.accent : fx.palette.secondary
+        ctx.strokeStyle = cssColor(colr, 0.3 * holdAmt)
+        ctx.lineWidth = Math.max(1.5, Math.min(w, h) * 0.012)
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
 
     // Konzert-Beams auch im 2D-Fallback: zwei keulenförmige Strahlen von oben,
     // deren Winkel taktstarr über `beatFloat` springt/sweept.

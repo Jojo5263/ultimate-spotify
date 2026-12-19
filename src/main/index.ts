@@ -60,6 +60,7 @@ const DEFAULT_SETTINGS: Settings = {
   visualFixedBpm: 0,
   visualBeamScale: 1,
   visualJumpScale: 1,
+  visualHoldScale: 1,
   visualColorSource: 'cover',
   visualPresetPalette: 'neon',
   visualMaxFigures: 8,

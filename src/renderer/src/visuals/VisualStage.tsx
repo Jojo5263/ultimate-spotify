@@ -14,6 +14,7 @@ import {
   clampMaxFigures,
   clampVisualDim,
   clampVisualOffsetMs,
+  clampVisualHoldScale,
   clampVisualPunch,
   clampVisualSensitivity,
   clampVisualSpeed,
@@ -29,6 +30,8 @@ import { createScene, type SceneContext, type SceneFx, type VisualScene } from '
 export type VisualStageHandle = {
   /** Dezenten Impuls bei einem Lyrics-Zeilenwechsel auslösen. */
   pulseLyrics: () => void
+  /** Lang gezogene Zeile/Pause als sanftes Zusatzsignal melden. */
+  setLyricHold: (active: boolean) => void
 }
 
 type Props = {
@@ -90,6 +93,9 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
   useImperativeHandle(ref, () => ({
     pulseLyrics: () => {
       engineRef.current?.pulseLyrics(performance.now())
+    },
+    setLyricHold: (active: boolean) => {
+      engineRef.current?.setLyricHold(active)
     }
   }))
 
@@ -109,7 +115,14 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     let lastTrackKey: string | null = null
     let paletteCurrent: PaletteRgb | null = null
 
-    let latestFrame: { bands: number[]; rms?: number; kick?: number; at: number; seq: number } | null = null
+    let latestFrame: {
+      bands: number[]
+      rms?: number
+      kick?: number
+      sustain?: import('@shared/types').SustainFrameData
+      at: number
+      seq: number
+    } | null = null
     let frameSeq = 0
     let pushedSeq = 0
     let lastPushAtPerf = -Infinity
@@ -117,7 +130,13 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     const api = (typeof window !== 'undefined' ? window.partyfy : undefined) as
       | {
           onVisualizerFrame?: (
-            cb: (f: { bands: number[]; rms: number; kick?: number; captureTsMs?: number }) => void
+            cb: (f: {
+              bands: number[]
+              rms: number
+              kick?: number
+              sustain?: import('@shared/types').SustainFrameData
+              captureTsMs?: number
+            }) => void
           ) => () => void
           onVisualizerLevels?: (cb: (levels: number[]) => void) => () => void
         }
@@ -129,7 +148,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         // Aufnahmezeit (Fensterzentrum) auf die Performance-Zeitskala
         // zurückrechnen, statt die Empfangszeit zu verwenden.
         const at = frameCapturePerfTime(f, performance.now(), Date.now())
-        latestFrame = { bands: f.bands, rms: f.rms, kick: f.kick, at, seq: frameSeq }
+        latestFrame = { bands: f.bands, rms: f.rms, kick: f.kick, sustain: f.sustain, at, seq: frameSeq }
       })
     } else if (api && typeof api.onVisualizerLevels === 'function') {
       unsubscribe = api.onVisualizerLevels((bands) => {
@@ -270,7 +289,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         // Monoton klemmen (IPC-Jitter kann Zeitstempel minimal vertauschen).
         const pushAt = Math.max(latestFrame.at, lastPushAtPerf)
         lastPushAtPerf = pushAt
-        engine.pushFrame(latestFrame.bands, latestFrame.rms, pushAt, latestFrame.kick)
+        engine.pushFrame(latestFrame.bands, latestFrame.rms, pushAt, latestFrame.kick, latestFrame.sustain)
       }
       const audio: AudioState = engine.update(nowMs)
 
@@ -347,6 +366,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         punchScale: clampVisualPunch(st.visualPunch),
         jumpScale: clampJumpScale(st.visualJumpScale),
         beamScale: clampBeamScale(st.visualBeamScale),
+        holdScale: clampVisualHoldScale(st.visualHoldScale),
         formation: st.visualFormation ?? 'stage',
         figures: mergeFigures(live.customFigures, st, clampMaxFigures(st.visualMaxFigures)),
         maxFigures: clampMaxFigures(st.visualMaxFigures),

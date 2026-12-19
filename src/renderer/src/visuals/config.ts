@@ -128,6 +128,11 @@ export function clampJumpScale(value: number | undefined): number {
   return clampNumber(value, 0, 2, 1)
 }
 
+/** Reaktion auf gehaltene Töne 0–1 (Standard 1 = voll, 0 = aus). */
+export function clampVisualHoldScale(value: number | undefined): number {
+  return clampNumber(value, 0, 1, 1)
+}
+
 /** Zusätzliche Abdunklung für Lyrics-Kontrast im Konzert-Profil (Prozentpunkte). */
 export function concertDimBonus(settings: Pick<Settings, 'visualStyle' | 'visualReducedMotion'> | null | undefined): number {
   return isConcertProfile(settings) ? 12 : 0
