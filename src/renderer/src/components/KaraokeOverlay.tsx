@@ -5,6 +5,7 @@ import { fmtTime, positionFromAnchor, usePlaybackAnchor, type PlaybackAnchor } f
 import { findLineIndices, withLineEnds, type TimedLine } from '../hooks/lyricLines'
 import type { Palette } from '../hooks/useCoverPalette'
 import { VisualStage, type VisualStageHandle } from '../visuals/VisualStage'
+import { clampVisualOffsetMs } from '../visuals/config'
 import { IconClose, IconMic, IconMusic, IconRefresh, IconVisuals } from './Icons'
 import { TrackArt } from './SpotifyShell'
 
@@ -427,6 +428,12 @@ export function KaraokeOverlay({
   const overlayRef = useRef<HTMLDivElement>(null)
   const visualStageRef = useRef<VisualStageHandle>(null)
 
+  // Visual-Sync-Offset direkt im Karaoke-Bildschirm feinjustierbar (Footer-Slider).
+  // Lokal sofort wirksam (Stage), debounced in die Einstellungen persistiert.
+  const initialVisualOffsetMs = clampVisualOffsetMs(settings?.visualOffsetMs)
+  const [visualOffsetMsState, setVisualOffsetMsState] = useState<number>(initialVisualOffsetMs)
+  const persistedVisualOffsetRef = useRef(initialVisualOffsetMs)
+
   // Musiksynchrone Visuals: Master-Schalter + Modus aus den Einstellungen.
   // Reduced Motion initial aus der Systemeinstellung, wenn nicht gesetzt.
   const systemReducedMotion = useMemo(
@@ -439,7 +446,11 @@ export function KaraokeOverlay({
   const visualMode: VisualMode = settings?.visualMode ?? 'auto'
   const visualsOn = Boolean(settings) && settings?.karaokeVisualsEnabled !== false && visualMode !== 'off'
   const effectiveVisualSettings: Settings | undefined = settings
-    ? { ...settings, visualReducedMotion: settings.visualReducedMotion ?? systemReducedMotion }
+    ? {
+        ...settings,
+        visualReducedMotion: settings.visualReducedMotion ?? systemReducedMotion,
+        visualOffsetMs: visualOffsetMsState
+      }
     : undefined
   const fallbackPalette: Palette = { primary: 'hsl(314 100% 60%)', secondary: 'hsl(258 92% 58%)', accent: 'hsl(183 100% 58%)' }
 
@@ -505,6 +516,25 @@ export function KaraokeOverlay({
     }, 250)
     return () => window.clearTimeout(id)
   }, [userOffsetMs, onGlobalOffsetChange])
+
+  // Visual-Sync-Offset: externe Änderungen (z. B. F1-Slider) übernehmen,
+  // eigene Änderungen debounced persistieren.
+  useEffect(() => {
+    const fromSettings = settings?.visualOffsetMs
+    if (fromSettings !== undefined && clampVisualOffsetMs(fromSettings) !== persistedVisualOffsetRef.current) {
+      persistedVisualOffsetRef.current = clampVisualOffsetMs(fromSettings)
+      setVisualOffsetMsState(clampVisualOffsetMs(fromSettings))
+    }
+  }, [settings?.visualOffsetMs])
+
+  useEffect(() => {
+    if (visualOffsetMsState === persistedVisualOffsetRef.current) return
+    const id = window.setTimeout(() => {
+      persistedVisualOffsetRef.current = visualOffsetMsState
+      onVisualsChange?.({ visualOffsetMs: visualOffsetMsState })
+    }, 250)
+    return () => window.clearTimeout(id)
+  }, [visualOffsetMsState, onVisualsChange])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -810,6 +840,56 @@ export function KaraokeOverlay({
                   onClick={() => setUserOffsetMs(0)}
                   aria-label="Offset zurücksetzen"
                   title="Offset zurücksetzen (0)"
+                >
+                  0
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+          {visualsOn ? (
+            <span className="sp-karaoke-offset" role="group" aria-label="Visual Sync-Offset">
+              <button
+                type="button"
+                className="sp-karaoke-offset-btn"
+                onClick={() => setVisualOffsetMsState((v) => clampVisualOffsetMs(v - 10))}
+                aria-label="Visuals 10 Millisekunden früher"
+                title="Visuals 10 ms früher"
+              >
+                −
+              </button>
+              <span
+                className="sp-karaoke-offset-value"
+                title="Sync-Offset der Visuals (+ = Visuals später, z. B. bei Bluetooth-/TV-Verzögerung). Wird in den Einstellungen gespeichert."
+              >
+                Sync {visualOffsetMsState > 0 ? `+${visualOffsetMsState}` : visualOffsetMsState} ms
+              </span>
+              <input
+                type="range"
+                className="sp-karaoke-offset-slider"
+                min={-500}
+                max={500}
+                step={5}
+                value={visualOffsetMsState}
+                onChange={(e) => setVisualOffsetMsState(clampVisualOffsetMs(Number(e.target.value)))}
+                aria-label="Visual Sync-Offset in Millisekunden"
+                title="Sync-Offset der Visuals (Bluetooth/TV ausgleichen)"
+              />
+              <button
+                type="button"
+                className="sp-karaoke-offset-btn"
+                onClick={() => setVisualOffsetMsState((v) => clampVisualOffsetMs(v + 10))}
+                aria-label="Visuals 10 Millisekunden später"
+                title="Visuals 10 ms später"
+              >
+                +
+              </button>
+              {visualOffsetMsState !== 0 ? (
+                <button
+                  type="button"
+                  className="sp-karaoke-offset-btn"
+                  onClick={() => setVisualOffsetMsState(0)}
+                  aria-label="Sync-Offset zurücksetzen"
+                  title="Sync-Offset zurücksetzen"
                 >
                   0
                 </button>
