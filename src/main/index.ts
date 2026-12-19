@@ -9,9 +9,9 @@ const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
 import { SoloistBridge } from './soloist'
 import { FadeService, findSpotifyStreamId, getStreamVolumeFraction, setStreamVolumeFraction } from './fade'
-import { VoteSkipManager, type VoteSkipSettings } from './voteSkip'
+import { SkipService, type SkipGuardSettings, type SkipResult } from './skipGuard'
 import { randomBytes, scryptSync, timingSafeEqual } from 'crypto'
-import { VisualizerService } from './visualizer'
+import { VisualizerService, captureNeeded } from './visualizer'
 import {
   clearPinnedLyrics,
   configureLyricsPersistence,
@@ -41,17 +41,36 @@ const DEFAULT_SETTINGS: Settings = {
   lyricOffsetMs: 0,
   karaokeMode: 'precise',
   visualizerEnabled: true,
+  karaokeVisualsEnabled: true,
+  visualMode: 'auto',
+  visualFormation: 'stage',
+  visualIntensity: 1,
+  visualQuality: 'auto',
+  visualOffsetMs: 0,
+  visualDim: 45,
+  visualGentle: true,
+  visualStyle: 'balanced',
+  visualBeatDivision: 1,
+  visualSpeed: 1,
+  visualSensitivity: 1,
+  visualPunch: 1,
+  visualBassGain: 1,
+  visualMidGain: 1,
+  visualHighGain: 1,
+  visualFixedBpm: 0,
+  visualBeamScale: 1,
+  visualJumpScale: 1,
+  visualColorSource: 'cover',
+  visualPresetPalette: 'neon',
+  visualMaxFigures: 8,
+  visualUseBuiltins: true,
+  visualReducedMotion: undefined,
+  visualFigureSet: '',
   mainLyricsEnabled: true,
   autoFadeEnabled: true,
   autoFadeSec: 4,
   autoFadeMode: 'soft',
-  voteSkipEnabled: true,
   jamSkipGuardEnabled: true,
-  voteMode: 'fixed',
-  voteFixedThreshold: 3,
-  voteRatio: 0.5,
-  voteMinVotes: 1,
-  voteAllowWithdraw: true,
   hostSkipEnabled: true,
   hostProtection: 'none',
   hostSkipShortcut: 'Ctrl+Shift+N',
@@ -81,8 +100,9 @@ let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
 let visualizer: VisualizerService | null = null
 let fade: FadeService | null = null
-let voteManager: VoteSkipManager | null = null
-let votePollTimer: NodeJS.Timeout | null = null
+let skipGuard: SkipService | null = null
+let skipPollTimer: NodeJS.Timeout | null = null
+let skipInFlight = false
 let wakeLockId: number | null = null
 const runtimeOverrides: Partial<Settings> = {}
 
@@ -261,14 +281,8 @@ function moveToDisplay(displayId: number | null): void {
   }
 }
 
-function voteSettingsFrom(s: Settings): Partial<VoteSkipSettings> {
+function skipGuardSettingsFrom(s: Settings): Partial<SkipGuardSettings> {
   return {
-    enabled: s.voteSkipEnabled !== false,
-    mode: s.voteMode === 'ratio' ? 'ratio' : 'fixed',
-    fixedThreshold: s.voteFixedThreshold ?? 3,
-    ratio: s.voteRatio ?? 0.5,
-    minVotes: s.voteMinVotes ?? 1,
-    allowWithdraw: s.voteAllowWithdraw !== false,
     hostSkipEnabled: s.hostSkipEnabled !== false,
     hostProtection: s.hostProtection === 'pin' ? 'pin' : 'none',
     jamSkipGuardEnabled: s.jamSkipGuardEnabled !== false
@@ -310,25 +324,58 @@ function storeHostPin(pin: string): boolean {
   return true
 }
 
-/** Führt den Next-Befehl aus und wartet, bis der neue Track läuft. */
+/**
+ * Führt den Next-Befehl aus und wartet, bis der neue Track läuft.
+ * Wurde der Befehl nicht gesendet (WebSocket gerade nicht offen –
+ * z. B. kurz nach einem Reconnect), wird er erneut gesendet, sobald
+ * die Verbindung steht; der `skip_next`-Fallback feuert danach alle
+ * ~1,2 s erneut, bis der Track wechselt oder das Zeitfenster abläuft.
+ */
 async function skipToNextAndWait(): Promise<void> {
-  if (!bridge) throw new Error('bridge not ready')
+  if (!bridge) throw new Error('bridge-offline')
   const beforeUri = bridge.state.playback?.track?.uri ?? ''
   const beforeTs = bridge.state.playback?.timestampMs ?? 0
-  bridge.next()
+  let sent = bridge.next()
   const started = Date.now()
-  let fallbackSent = false
+  let lastFallbackAt = 0
   while (Date.now() - started < 4000) {
     const pb = bridge.state.playback
     const uri = pb?.track?.uri ?? ''
     if ((uri && uri !== beforeUri) || (pb && pb.timestampMs !== beforeTs && pb.positionMs < 3000)) return
-    if (!fallbackSent && Date.now() - started > 1500) {
-      fallbackSent = true
+    const elapsed = Date.now() - started
+    if (!sent && bridge.state.connected) {
+      sent = bridge.next()
+    }
+    if (elapsed > 1500 && Date.now() - lastFallbackAt > 1200) {
+      lastFallbackAt = Date.now()
       bridge.skipNext()
     }
     await new Promise((resolve) => setTimeout(resolve, 120))
   }
-  throw new Error('skip-timeout')
+  throw new Error(bridge.state.connected ? 'skip-timeout' : 'bridge-offline')
+}
+
+export type SkipReason = 'user' | 'host' | 'fade'
+
+/**
+ * Zentraler Sofort-Skip (kein Voting mehr): markiert den Skip als intern
+ * (für den Jam-Guard), führt ihn aus und wartet auf den Trackwechsel.
+ * Ein In-Flight-Guard verhindert, dass Doppelklicks zwei Songs überspringen.
+ */
+async function performSkip(reason: SkipReason, options?: { force?: boolean }): Promise<SkipResult> {
+  void reason
+  if (!bridge) return { ok: false, error: 'bridge-offline' }
+  if (skipInFlight && !options?.force) return { ok: false, error: 'skip-in-progress' }
+  skipInFlight = true
+  skipGuard?.markInternalSkip(bridge.state.playback?.track?.uri ?? null)
+  try {
+    await skipToNextAndWait()
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'skip-failed' }
+  } finally {
+    skipInFlight = false
+  }
 }
 
 type RollbackInstructionLike = { trackId: string; positionMs: number; fromTrackId: string }
@@ -438,8 +485,8 @@ function registerIpc(): void {
     if (next.soloistUrl !== previous.soloistUrl) {
       bridge?.setUrl(next.soloistUrl)
     }
-    if (next.visualizerEnabled !== previous.visualizerEnabled) {
-      if (next.visualizerEnabled) void visualizer?.start()
+    if (captureNeeded(next) !== captureNeeded(previous)) {
+      if (captureNeeded(next)) void visualizer?.start()
       else visualizer?.stop()
     }
     if (
@@ -449,18 +496,12 @@ function registerIpc(): void {
     ) {
       fade?.configure(next.autoFadeEnabled !== false, next.autoFadeSec ?? 4, next.autoFadeMode ?? 'soft')
     }
-    const voteFieldsChanged =
-      next.voteSkipEnabled !== previous.voteSkipEnabled ||
-      next.voteMode !== previous.voteMode ||
-      next.voteFixedThreshold !== previous.voteFixedThreshold ||
-      next.voteRatio !== previous.voteRatio ||
-      next.voteMinVotes !== previous.voteMinVotes ||
-      next.voteAllowWithdraw !== previous.voteAllowWithdraw ||
+    const guardFieldsChanged =
       next.hostSkipEnabled !== previous.hostSkipEnabled ||
       next.hostProtection !== previous.hostProtection ||
       next.jamSkipGuardEnabled !== previous.jamSkipGuardEnabled
-    if (voteFieldsChanged) {
-      voteManager?.configure(voteSettingsFrom(next))
+    if (guardFieldsChanged) {
+      skipGuard?.configure(skipGuardSettingsFrom(next))
     }
     broadcast('settings:changed', next)
     return next
@@ -516,32 +557,27 @@ function registerIpc(): void {
     broadcast('hub:changed', status)
     return status
   }
-  const requireVote = (): VoteSkipManager => {
-    if (!voteManager) throw new Error('Vote manager not initialized')
-    return voteManager
-  }
-  ipcMain.handle('vote:get-snapshot', (_event, uuid?: string) => requireVote().getSnapshot(uuid))
-  ipcMain.handle('vote:cast', (_event, payload: { uuid: string; playbackInstanceId: string }) =>
-    requireVote().vote(payload)
-  )
-  ipcMain.handle('vote:withdraw', (_event, payload: { uuid: string; playbackInstanceId: string }) =>
-    requireVote().withdraw(payload)
-  )
-  ipcMain.handle('vote:host-skip', (_event, payload: { playbackInstanceId: string }) =>
-    requireVote().forceSkipByHost(payload)
-  )
-  ipcMain.handle('vote:host-unlock', (_event, pin: string) => {
+  // Sofort-Skip (kein Voting): Button-Klick skippt direkt.
+  ipcMain.handle('skip:next', (): Promise<SkipResult> => performSkip('user'))
+  // Host-Sofortskip (Shift+Klick / Shortcut): nur mit aktiviertem Host-Skip
+  // und – bei PIN-Schutz – gültiger Entsperrung.
+  ipcMain.handle('skip:host', (): Promise<SkipResult> => {
+    const gate = skipGuard?.canHostSkip() ?? { ok: false as const, error: 'host-disabled' }
+    if (!gate.ok) return Promise.resolve(gate)
+    return performSkip('host')
+  })
+  ipcMain.handle('host:unlock', (_event, pin: string) => {
     const ok = verifyHostPin(String(pin ?? ''))
     if (ok) {
       const ttlMin = effectiveSettings().hostUnlockTtlMin ?? 30
-      requireVote().setHostUnlocked(ttlMin === 0 ? Number.MAX_SAFE_INTEGER : Date.now() + ttlMin * 60000)
+      skipGuard?.setHostUnlocked(ttlMin === 0 ? Number.MAX_SAFE_INTEGER : Date.now() + ttlMin * 60000)
     }
     return { ok }
   })
-  ipcMain.handle('vote:host-set-pin', (_event, pin: string) => ({ ok: storeHostPin(String(pin ?? '')) }))
-  ipcMain.handle('vote:host-status', () => ({
+  ipcMain.handle('host:set-pin', (_event, pin: string) => ({ ok: storeHostPin(String(pin ?? '')) }))
+  ipcMain.handle('host:status', () => ({
     hasPin: loadHostPin() !== null,
-    unlocked: requireVote().isHostUnlocked()
+    unlocked: skipGuard?.isHostUnlocked() ?? false
   }))
 
   ipcMain.handle('hub:status', () => requireHub().getStatus())
@@ -564,7 +600,7 @@ function registerIpc(): void {
   ipcMain.handle('hub:set-default', async (_event, on: boolean) => {
     await requireHub().setDefault(on)
     // Monitor-Quelle hat sich geändert – Visualizer-Capture neu aufsetzen.
-    if (effectiveSettings().visualizerEnabled !== false) void visualizer?.restart()
+    if (captureNeeded(effectiveSettings())) void visualizer?.restart()
     return broadcastHubStatus()
   })
 
@@ -621,52 +657,55 @@ if (!gotLock) {
     bridge.start()
 
 
-    visualizer = new VisualizerService((levels) => broadcast('visualizer:levels', levels))
-    if (effectiveSettings().visualizerEnabled !== false) {
+    visualizer = new VisualizerService((frame) => {
+      broadcast('visualizer:levels', frame.bands)
+      broadcast('visualizer:frame', frame)
+    })
+    if (captureNeeded(effectiveSettings())) {
       void visualizer.start()
     }
 
-    voteManager = new VoteSkipManager({ skipToNext: skipToNextAndWait })
-    voteManager.configure(voteSettingsFrom(effectiveSettings()))
-    voteManager.subscribe((snapshot) => broadcast('vote:changed', snapshot))
+    skipGuard = new SkipService()
+    skipGuard.configure(skipGuardSettingsFrom(effectiveSettings()))
     {
-      // Trackwechsel-Erkennung: sofort per Bridge-Event (niedrige Latenz fürs
-      // Stummschalten) + 500-ms-Poll als Rückfall auf dem frischen Bridge-State.
-      let lastVoteUri = ''
-      let lastVotePos = 0
-      let lastVoteDur = 0
+      // Trackwechsel-Erkennung für den Jam-Skip-Guard: sofort per Bridge-Event
+      // (niedrige Latenz fürs Stummschalten) + 500-ms-Poll als Rückfall.
+      let lastSkipUri = ''
+      let lastSkipPos = 0
+      let lastSkipDur = 0
       const handlePossibleChange = (): void => {
         const pb = bridge?.state.playback
         if (!pb?.track?.uri) return
         const speed = pb.status === 'playing' ? pb.speed : 0
         const posEst = pb.positionMs + Math.max(0, Date.now() - pb.timestampMs) * speed
         const uri = pb.track.uri
-        if (uri !== lastVoteUri || lastVotePos - posEst > 5000) {
-          const result = voteManager?.handleTrackChange({
+        if (uri !== lastSkipUri || lastSkipPos - posEst > 5000) {
+          const rollback = skipGuard?.handleTrackChange({
             newTrackId: uri,
-            prevTrackId: lastVoteUri || null,
-            prevPlayedMs: lastVotePos,
-            prevDurationMs: lastVoteDur,
-            prevPositionMs: lastVotePos
+            prevTrackId: lastSkipUri || null,
+            prevPlayedMs: lastSkipPos,
+            prevDurationMs: lastSkipDur,
+            prevPositionMs: lastSkipPos
           })
-          if (result?.rollback) void executeRollback(result.rollback)
+          if (rollback) void executeRollback(rollback)
         }
-        lastVoteUri = uri
-        lastVotePos = posEst
-        lastVoteDur = pb.track.durationMs ?? 0
+        lastSkipUri = uri
+        lastSkipPos = posEst
+        lastSkipDur = pb.track.durationMs ?? 0
       }
       bridge.on('state', () => handlePossibleChange())
       handlePossibleChange()
-      votePollTimer = setInterval(handlePossibleChange, 500)
+      skipPollTimer = setInterval(handlePossibleChange, 500)
     }
 
     fade = new FadeService({
       getState: () => bridge?.state ?? null,
       sendNext: () => {
-        void voteManager?.advanceNatural()
+        void performSkip('fade')
       },
       sendSkipNext: () => {
-        void voteManager?.advanceNatural()
+        // Fallback des Fades nach 2,5 s: erster Versuch kann noch laufen.
+        void performSkip('fade', { force: true })
       }
     })
     fade.configure(
@@ -707,6 +746,6 @@ if (!gotLock) {
     bridge?.stop()
     visualizer?.stop()
     fade?.shutdown()
-    if (votePollTimer) clearInterval(votePollTimer)
+    if (skipPollTimer) clearInterval(skipPollTimer)
   })
 }

@@ -3010,6 +3010,334 @@ kbd {
   pointer-events: none;
 }
 
+/* ---------- Karaoke-Visuals (musiksynchrone Szenen) ---------- */
+/* Ebenen: Fraktal-Hintergrund → Abdunklungs-Scrim → Figuren → Lyrics/UI. */
+.sp-visual-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.sp-visual-slot {
+  position: absolute;
+  inset: 0;
+  will-change: opacity;
+}
+
+.sp-visual-bg-host {
+  position: absolute;
+  inset: 0;
+}
+
+.sp-visual-bg-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.sp-visual-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  /* Fast deckende Alpha-Werte: die Element-Opacity (= Dim-Prozent aus den
+     Einstellungen) skaliert daraus die effektive Abdunklung. */
+  background:
+    radial-gradient(85% 70% at 50% 45%, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.97) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.55) 36%, rgba(0, 0, 0, 0.94) 100%);
+}
+
+.sp-visual-figures-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.sp-visual-animated-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.sp-visual-sprite-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform;
+  object-fit: contain;
+}
+
+.sp-visual-sprite-img--circle {
+  border-radius: 50%;
+}
+
+.sp-visual-sprite-img--rounded {
+  border-radius: 16%;
+}
+
+.sp-karaoke-visual-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    transform 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.sp-karaoke-visual-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  transform: scale(1.04);
+}
+
+.sp-karaoke-visual-btn.is-off {
+  opacity: 0.62;
+}
+
+/* Signalquellen-Status in den Einstellungen */
+.sp-visual-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  color: var(--muted, rgba(255, 255, 255, 0.6));
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.sp-visual-source-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8a8a8a;
+  flex: 0 0 auto;
+}
+
+.sp-visual-source.is-live {
+  color: #fff;
+}
+
+.sp-visual-style-warning {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 176, 32, 0.45);
+  background: rgba(255, 176, 32, 0.1);
+  color: #ffd58a;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.sp-visual-source.is-live .sp-visual-source-dot {
+  background: var(--green, #1ed760);
+  box-shadow: 0 0 0 4px rgba(30, 215, 96, 0.18);
+}
+
+/* Figuren-Manager (in den Einstellungen, F1 → Karaoke-Visuals) */
+.sp-figmgr {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sp-figmgr-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.sp-figmgr-set {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  min-width: 160px;
+}
+
+.sp-figmgr select,
+.sp-figmgr input:not([type='range']):not([type='checkbox']) {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+  box-sizing: border-box;
+}
+
+.sp-figmgr input[type='range'] {
+  width: 100%;
+}
+
+.sp-figmgr-dropzone {
+  border: 1.5px dashed rgba(255, 255, 255, 0.28);
+  border-radius: 12px;
+  padding: 18px 14px;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.sp-figmgr-dropzone:hover,
+.sp-figmgr-dropzone.is-dragging {
+  border-color: var(--green, #1ed760);
+  background: rgba(30, 215, 96, 0.08);
+}
+
+.sp-figmgr-drop-title {
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+
+.sp-figmgr-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sp-figmgr-pending {
+  display: flex;
+  gap: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  flex-wrap: wrap;
+}
+
+.sp-figmgr-pending-preview,
+.sp-figmgr-card-preview {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.09) 0% 25%, rgba(255, 255, 255, 0.02) 0% 50%) 0 0 / 18px 18px,
+    rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+
+.sp-figmgr-pending-preview img,
+.sp-figmgr-card-preview img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.sp-figmgr-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.sp-figmgr-pending-fields {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sp-figmgr-pending-fields label,
+.sp-figmgr-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.sp-figmgr-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.sp-figmgr-row > label {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.sp-figmgr-error {
+  color: #ff9a9a;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.sp-figmgr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.sp-figmgr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.sp-figmgr-card.is-disabled {
+  opacity: 0.55;
+}
+
+.sp-figmgr-card-preview {
+  width: 100%;
+  height: 104px;
+}
+
+.sp-figmgr-card .sp-btn {
+  margin-top: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-visual-slot {
+    will-change: auto;
+  }
+}
+
 /* Lyrics-Vorschau im Hauptbildschirm (vorherige/aktuelle/nächste Zeile) */
 .sp-hero-lyrics {
   display: flex;
@@ -3068,7 +3396,7 @@ kbd {
   height: 12px;
 }
 
-/* Vote-Skip-Button in der Player-Bar */
+/* Skip-Button in der Player-Bar */
 .sp-ctrl-btn {
   display: inline-flex;
   align-items: center;
@@ -3079,16 +3407,18 @@ kbd {
   cursor: pointer;
 }
 
-.sp-ctrl-btn.is-voted {
-  color: var(--green);
-}
-
-.sp-vote-count {
-  min-width: 2.2em;
-  color: var(--muted);
+.sp-skip-notice {
+  max-width: 260px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(241, 94, 108, 0.16);
+  border: 1px solid rgba(241, 94, 108, 0.45);
+  color: #ffb3ba;
   font-size: 0.72rem;
   font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sp-pin-panel {

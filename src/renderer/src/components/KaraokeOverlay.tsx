@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import type { KaraokeMode, LyricLine, LyricsResult, PlaybackSnapshot, TrackInfo } from '@shared/types'
+import type { KaraokeMode, LyricLine, LyricsResult, PlaybackSnapshot, Settings, TrackInfo, VisualMode } from '@shared/types'
 import { fmtTime, positionFromAnchor, usePlaybackAnchor, type PlaybackAnchor } from '../hooks/usePosition'
 import { findLineIndices, withLineEnds, type TimedLine } from '../hooks/lyricLines'
-import { IconClose, IconMic, IconMusic, IconRefresh } from './Icons'
+import type { Palette } from '../hooks/useCoverPalette'
+import { VisualStage, type VisualStageHandle } from '../visuals/VisualStage'
+import { IconClose, IconMic, IconMusic, IconRefresh, IconVisuals } from './Icons'
 import { TrackArt } from './SpotifyShell'
 
 type Props = {
@@ -18,6 +20,21 @@ type Props = {
   onGlobalOffsetChange: (ms: number) => void
   onClose: () => void
   onRetry: () => void
+  /** Settings-Slice für die musiksynchronen Karaoke-Visuals (F1 → Karaoke-Visuals). */
+  settings?: Settings
+  /** Cover-Palette für die Visuals (aus dem aktuellen Albumcover). */
+  palette?: Palette
+  /** Persistente Visual-Einstellung schreiben (Quick-Toggle im Karaoke-Modus). */
+  onVisualsChange?: (patch: Partial<Settings>) => void
+}
+
+const VISUAL_MODE_CYCLE: VisualMode[] = ['auto', 'fractal', 'figures', 'mix', 'off']
+const VISUAL_MODE_LABELS: Record<VisualMode, string> = {
+  off: 'Visuals aus',
+  auto: 'Auto',
+  fractal: 'Fraktale',
+  figures: 'Figuren',
+  mix: 'Mix'
 }
 
 function sourceLabel(source: LyricsResult['source']): string {
@@ -402,9 +419,38 @@ export function KaraokeOverlay({
   mode,
   onGlobalOffsetChange,
   onClose,
-  onRetry
+  onRetry,
+  settings,
+  palette,
+  onVisualsChange
 }: Props): React.JSX.Element {
   const overlayRef = useRef<HTMLDivElement>(null)
+  const visualStageRef = useRef<VisualStageHandle>(null)
+
+  // Musiksynchrone Visuals: Master-Schalter + Modus aus den Einstellungen.
+  // Reduced Motion initial aus der Systemeinstellung, wenn nicht gesetzt.
+  const systemReducedMotion = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    []
+  )
+  const visualMode: VisualMode = settings?.visualMode ?? 'auto'
+  const visualsOn = Boolean(settings) && settings?.karaokeVisualsEnabled !== false && visualMode !== 'off'
+  const effectiveVisualSettings: Settings | undefined = settings
+    ? { ...settings, visualReducedMotion: settings.visualReducedMotion ?? systemReducedMotion }
+    : undefined
+  const fallbackPalette: Palette = { primary: 'hsl(314 100% 60%)', secondary: 'hsl(258 92% 58%)', accent: 'hsl(183 100% 58%)' }
+
+  const cycleVisuals = useCallback((): void => {
+    const current: VisualMode =
+      settings?.karaokeVisualsEnabled === false || visualMode === 'off' ? 'off' : visualMode
+    const next = VISUAL_MODE_CYCLE[(VISUAL_MODE_CYCLE.indexOf(current) + 1) % VISUAL_MODE_CYCLE.length]
+    onVisualsChange?.({ karaokeVisualsEnabled: next !== 'off', visualMode: next })
+  }, [settings?.karaokeVisualsEnabled, visualMode, onVisualsChange])
+  const cycleVisualsRef = useRef(cycleVisuals)
+  cycleVisualsRef.current = cycleVisuals
   const timeRef = useRef<HTMLSpanElement>(null)
   const barFillRef = useRef<HTMLDivElement>(null)
   const barHeadRef = useRef<HTMLSpanElement>(null)
@@ -470,6 +516,11 @@ export function KaraokeOverlay({
         return
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key.toLowerCase() === 'v') {
+        e.preventDefault()
+        cycleVisualsRef.current()
+        return
+      }
       const step = e.shiftKey ? 250 : 50
       if (e.key === ',') {
         e.preventDefault()
@@ -519,6 +570,9 @@ export function KaraokeOverlay({
           next.currentIndex !== indicesRef.current.currentIndex ||
           next.highlightIndex !== indicesRef.current.highlightIndex
         ) {
+          if (next.highlightIndex !== indicesRef.current.highlightIndex) {
+            visualStageRef.current?.pulseLyrics()
+          }
           indicesRef.current = next
           setCurrentIndex(next.currentIndex)
           setHighlightIndex(next.highlightIndex)
@@ -609,7 +663,15 @@ export function KaraokeOverlay({
       ) : (
         <div className="sp-karaoke-bg sp-karaoke-bg--fallback" aria-hidden />
       )}
-      <div className="sp-karaoke-shade" aria-hidden />
+      {visualsOn && effectiveVisualSettings ? (
+        <VisualStage
+          ref={visualStageRef}
+          settings={effectiveVisualSettings}
+          palette={palette ?? fallbackPalette}
+          trackKey={track.uri || track.name}
+        />
+      ) : null}
+      {!visualsOn ? <div className="sp-karaoke-shade" aria-hidden /> : null}
 
       <header className="sp-karaoke-top">
         <div className="sp-karaoke-track">
@@ -633,6 +695,16 @@ export function KaraokeOverlay({
             <span className="sp-karaoke-dot" />
             {playLabel}
           </span>
+          <button
+            type="button"
+            className={`sp-karaoke-visual-btn${visualsOn ? '' : ' is-off'}`}
+            onClick={cycleVisuals}
+            aria-pressed={visualsOn}
+            title="Musik-Visuals durchschalten: Auto → Fraktale → Figuren → Mix → Aus (Taste V)"
+          >
+            <IconVisuals width={16} height={16} />
+            {visualsOn ? VISUAL_MODE_LABELS[visualMode] : 'Visuals aus'}
+          </button>
           <button type="button" className="sp-karaoke-close" onClick={onClose} aria-label="Karaoke schließen">
             <IconClose width={24} height={24} />
           </button>
@@ -687,7 +759,7 @@ export function KaraokeOverlay({
             {footerInfo}
           </span>
           <span className="sp-karaoke-closehint">
-            <kbd>K</kbd> oder <kbd>Esc</kbd> zum Schließen
+            <kbd>K</kbd> oder <kbd>Esc</kbd> zum Schließen · <kbd>V</kbd> Visuals
           </span>
           {synced ? (
             <span className="sp-karaoke-offset" role="group" aria-label="Lyrics-Zeitversatz">

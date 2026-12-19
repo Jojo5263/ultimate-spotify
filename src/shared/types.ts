@@ -71,6 +71,40 @@ export type BridgeState = {
 
 export type KaraokeMode = 'precise' | 'line'
 
+/** Modus der musiksynchronen Karaoke-Visuals (Fraktale/Figuren/Mix/Auto-Regie). */
+export type VisualMode = 'off' | 'fractal' | 'figures' | 'mix' | 'auto'
+
+/** Aufstellung der Figuren im Karaoke-Bild. */
+export type VisualFormation = 'stage' | 'orbit' | 'weightless' | 'mirror'
+
+/** Render-Qualitätsstufe der Visuals (Auto = FPS-adaptiv). */
+export type VisualQuality = 'auto' | 'low' | 'medium' | 'high'
+
+/** Farbquelle der Visuals: Albumcover oder kuratierte Preset-Palette. */
+export type VisualColorSource = 'cover' | 'preset'
+
+/**
+ * Stil-Profil der Karaoke-Visuals:
+ * 'balanced' = bisheriges, augenschonendes Verhalten (Sanfte-Dynamik-Deckel aktiv),
+ * 'concert'  = Techno-Konzert: wirklich flashy, harte Beat-Pulse ohne Deckel
+ *              (Reduced Motion überschreibt das Profil weiterhin).
+ */
+export type VisualStyleProfile = 'balanced' | 'concert'
+
+/** Ein Audio-Feature-Frame aus dem Main-Prozess (24 Pegelbänder + RMS + Kick-Hüllkurve). */
+export type VisualizerFrame = {
+  bands: number[]
+  rms: number
+  /** Dedizierte Sub-Bass-Kick-Hüllkurve 0..1 (für präzise Onsets). */
+  kick?: number
+  /** Laufende Frame-Nummer aus dem Main-Prozess. */
+  seq?: number
+  /** Wall-Clock (Date.now) des Fensterzentrums im PCM-Strom. */
+  captureTsMs?: number
+  /** Wall-Clock (Date.now) beim Senden. */
+  sentAtMs?: number
+}
+
 export type Settings = {
   soloistUrl: string
   jamUrl: string
@@ -84,20 +118,62 @@ export type Settings = {
   karaokeMode?: KaraokeMode
   /** Audio-Visualizer als Hintergrund im Now-Playing- und Idle-Bildschirm. */
   visualizerEnabled?: boolean
+  /** Karaoke-Visuals (Fraktale/Figuren) mastermäßig aktiviert. */
+  karaokeVisualsEnabled?: boolean
+  /** Welcher Visual-Modus im Karaoke-Bild läuft ('auto' = automatische Regie). */
+  visualMode?: VisualMode
+  /** Aufstellung der Figuren (Bühne, Orbit, Schwerelos, Spiegel-Duo). */
+  visualFormation?: VisualFormation
+  /** Reaktionsstärke der Visuals (0..1.5, 1 = normal). */
+  visualIntensity?: number
+  /** Render-Qualitätsstufe ('auto' senkt die Auflösung bei niedrigen FPS). */
+  visualQuality?: VisualQuality
+  /** Sync-Verzögerung der Visuals in ms (-500..500, Ausgleich für Bluetooth/TV-Latenz). */
+  visualOffsetMs?: number
+  /** Hintergrund-Abdunklung hinter dem Text in Prozent (0..80, Lyrics-Kontrast). */
+  visualDim?: number
+  /** Sanfte Dynamik / Flash-Schutz: begrenzt Helligkeitssprünge und Beat-Impulse. */
+  visualGentle?: boolean
+  /** Stil-Profil: 'balanced' (Standard, sanft) oder 'concert' (Techno, wirklich flashy). */
+  visualStyle?: VisualStyleProfile
+  /** Taktteilung der Reaktionen: 1 = jeder Beat, 2 = jeder 2. Beat, 4 = nur Downbeat (Takt). */
+  visualBeatDivision?: number
+  /** Globale Animations-Geschwindigkeit (0.5–2, 1 = normal). */
+  visualSpeed?: number
+  /** Onset-Empfindlichkeit der Beat-Erkennung (0.5–2, 1 = normal). */
+  visualSensitivity?: number
+  /** Beat-Wucht: wie hart Kick-Pulse in Zoom/Sprünge durchschlagen (0–2). */
+  visualPunch?: number
+  /** Verstärkung Bass/Sub (0–2). */
+  visualBassGain?: number
+  /** Verstärkung Mitten (0–2). */
+  visualMidGain?: number
+  /** Verstärkung Höhen (0–2). */
+  visualHighGain?: number
+  /** Festes Tempo für Beat-Phase/Ambient (BPM 80–160); 0/undefined = automatisch erkennen. */
+  visualFixedBpm?: number
+  /** Laser-/Beam-Stärke (0–2). */
+  visualBeamScale?: number
+  /** Globale Sprungstärke der Figuren (0–2). */
+  visualJumpScale?: number
+  /** Farben aus dem Albumcover oder aus einer Preset-Palette. */
+  visualColorSource?: VisualColorSource
+  /** ID der Preset-Palette (nur bei visualColorSource='preset'). */
+  visualPresetPalette?: string
+  /** Maximal gleichzeitige Figuren (1..12). */
+  visualMaxFigures?: number
+  /** Eingebaute Platzhalter-Figuren mit anzeigen, bis eigene Bilder vorliegen. */
+  visualUseBuiltins?: boolean
+  /** Ruhige Bewegung (wie prefers-reduced-motion); undefined = Systemeinstellung. */
+  visualReducedMotion?: boolean
+  /** Aktives Figuren-Set ('' = alle Sets). */
+  visualFigureSet?: string
   /** Aktuelle Lyrics-Zeile direkt im Now-Playing-Hauptbildschirm anzeigen. */
   mainLyricsEnabled?: boolean
   /** Automatischer Fade zwischen Songs (Fade-out → nächster Song → Fade-in). */
   autoFadeEnabled?: boolean
   /** Fade-Dauer in Sekunden (Ausblenden am Trackende). */
   autoFadeSec?: number
-  /** Vote-Skip aktiviert (reguläre Skips laufen über Abstimmung). */
-  voteSkipEnabled?: boolean
-  /** 'fixed' = feste Stimmenzahl, 'ratio' = Anteil aktiver Nutzer. */
-  voteMode?: 'fixed' | 'ratio'
-  voteFixedThreshold?: number
-  voteRatio?: number
-  voteMinVotes?: number
-  voteAllowWithdraw?: boolean
   /** Host-Sofortskip aktiviert (eigener, autorisierter Pfad). */
   hostSkipEnabled?: boolean
   hostProtection?: 'none' | 'pin'
@@ -112,22 +188,10 @@ export type Settings = {
 
 export type AutoFadeMode = 'soft' | 'dj'
 
-export type VoteSnapshot = {
-  playbackInstanceId: string | null
-  trackId: string | null
-  voters: number
-  needed: number
-  status: 'voting' | 'skipping' | 'skipped'
-  skipReason?: 'vote' | 'host'
-  triggeredAt?: number
-  youVoted: boolean
-  lastError?: string
-}
-
-export type VoteActionResult = {
+/** Ergebnis eines Skip-Befehls (Sofort-Skip ohne Voting). */
+export type SkipResult = {
   ok: boolean
   error?: string
-  snapshot: VoteSnapshot
 }
 
 
@@ -307,13 +371,13 @@ export type PartyfyApi = {
   hubSetDefault: (on: boolean) => Promise<HubStatus>
   onHubChanged: (cb: (status: HubStatus) => void) => () => void
   onVisualizerLevels: (cb: (levels: number[]) => void) => () => void
-  getVoteSnapshot: (uuid?: string) => Promise<VoteSnapshot>
-  castVote: (payload: { uuid: string; playbackInstanceId: string }) => Promise<VoteActionResult>
-  withdrawVote: (payload: { uuid: string; playbackInstanceId: string }) => Promise<VoteActionResult>
-  hostSkip: (payload: { playbackInstanceId: string }) => Promise<VoteActionResult>
+  onVisualizerFrame: (cb: (frame: VisualizerFrame) => void) => () => void
+  /** Sofort-Skip ohne Voting (Button-Klick). */
+  skipNext: () => Promise<SkipResult>
+  /** Host-Sofortskip (Shift+Klick/Shortcut, ggf. PIN-geschützt). */
+  skipHost: () => Promise<SkipResult>
   hostUnlock: (pin: string) => Promise<{ ok: boolean }>
   hostSetPin: (pin: string) => Promise<{ ok: boolean }>
   getHostStatus: () => Promise<{ hasPin: boolean; unlocked: boolean }>
-  onVoteChanged: (cb: (snapshot: VoteSnapshot) => void) => () => void
   quit: () => void
 }

@@ -1,7 +1,68 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import type { DisplayInfo, HubStatus, Settings } from '@shared/types'
+import type { DisplayInfo, HubStatus, Settings, VisualFormation, VisualMode, VisualQuality } from '@shared/types'
 import { IconClose } from '../components/Icons'
+import { FigureManager } from '../visuals/FigureManager'
+import {
+  clampBandGain,
+  clampBeamScale,
+  clampBeatDivision,
+  clampFixedBpm,
+  clampJumpScale,
+  clampVisualDim,
+  clampVisualIntensity,
+  clampVisualOffsetMs,
+  clampVisualPunch,
+  clampVisualSensitivity,
+  clampVisualSpeed,
+  clampMaxFigures
+} from '../visuals/config'
+import { PRESET_PALETTES } from '../visuals/palette'
+
+/**
+ * Zeigt transparent, ob die Karaoke-Visuals gerade echtes Live-Audio
+ * (Loopback-Pegel aus dem Main-Prozess) oder den ruhigen Ambient-Fallback
+ * nutzen. Live = Frame mit nennenswerter Energie in den letzten ~2,5 s.
+ */
+function VisualSourceStatus(): React.JSX.Element {
+  const [live, setLive] = useState(false)
+  const lastLiveRef = useRef(0)
+
+  useEffect(() => {
+    let alive = true
+    const mark = (energy: number): void => {
+      if (energy > 0.03) {
+        lastLiveRef.current = performance.now()
+        if (alive) setLive(true)
+      }
+    }
+    const api = typeof window !== 'undefined' ? window.partyfy : undefined
+    let off: (() => void) | undefined
+    if (api && typeof api.onVisualizerFrame === 'function') {
+      off = api.onVisualizerFrame((frame) => mark(frame.rms * 2))
+    } else if (api && typeof api.onVisualizerLevels === 'function') {
+      off = api.onVisualizerLevels((bands) => {
+        const mean = bands.length > 0 ? bands.reduce((a, b) => a + b, 0) / bands.length : 0
+        mark(mean)
+      })
+    }
+    const timer = window.setInterval(() => {
+      if (alive && performance.now() - lastLiveRef.current > 2500) setLive(false)
+    }, 1000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      off?.()
+    }
+  }, [])
+
+  return (
+    <div className={`sp-visual-source${live ? ' is-live' : ''}`}>
+      <span className="sp-visual-source-dot" aria-hidden />
+      {live ? 'Live-Audio aktiv' : 'Ambient-Fallback (kein Live-Signal)'}
+    </div>
+  )
+}
 
 type Props = {
   settings: Settings
@@ -21,6 +82,12 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
   const [restarting, setRestarting] = useState(false)
   const [restartMsg, setRestartMsg] = useState('')
+  const [systemReducedMotion] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
 
   useEffect(() => {
     let alive = true
@@ -88,7 +155,23 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
         tickerText: draft.tickerText.trim(),
         blur: Math.max(0, Math.min(100, draft.blur)),
         lyricOffsetMs: Math.max(-10000, Math.min(10000, Math.round(draft.lyricOffsetMs ?? 0))),
-        karaokeMode: draft.karaokeMode === 'line' ? 'line' : 'precise'
+        karaokeMode: draft.karaokeMode === 'line' ? 'line' : 'precise',
+        visualIntensity: clampVisualIntensity(draft.visualIntensity),
+        visualOffsetMs: clampVisualOffsetMs(draft.visualOffsetMs),
+        visualDim: clampVisualDim(draft.visualDim),
+        visualMaxFigures: clampMaxFigures(draft.visualMaxFigures),
+        visualBeatDivision: clampBeatDivision(draft.visualBeatDivision),
+        visualSpeed: clampVisualSpeed(draft.visualSpeed),
+        visualSensitivity: clampVisualSensitivity(draft.visualSensitivity),
+        visualPunch: clampVisualPunch(draft.visualPunch),
+        visualBassGain: clampBandGain(draft.visualBassGain),
+        visualMidGain: clampBandGain(draft.visualMidGain),
+        visualHighGain: clampBandGain(draft.visualHighGain),
+        visualFixedBpm: clampFixedBpm(draft.visualFixedBpm),
+        visualBeamScale: clampBeamScale(draft.visualBeamScale),
+        visualJumpScale: clampJumpScale(draft.visualJumpScale),
+        visualPresetPalette: draft.visualPresetPalette ?? 'neon',
+        visualFigureSet: draft.visualFigureSet ?? ''
       })
       if ((next.displayId ?? null) !== (settings.displayId ?? null)) {
         await window.partyfy.setWindowMode({ displayId: next.displayId })
@@ -248,6 +331,364 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
           </div>
 
           <div className="sp-field">
+            <label>Karaoke-Visuals</label>
+            <VisualSourceStatus />
+            <div className="sp-field-hint">
+              Musiksynchrone Visuals im Karaoke-Modus (Taste <kbd>V</kbd> schaltet direkt um). Der Text bleibt dank
+              Abdunklung immer gut lesbar.
+            </div>
+            <label className="sp-checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.karaokeVisualsEnabled ?? true}
+                onChange={(e) => update('karaokeVisualsEnabled', e.target.checked)}
+              />
+              <span>
+                <b>Visuals aktiviert</b>
+                <span className="sp-field-hint">Master-Schalter für Fraktale &amp; Figuren im Karaoke-Bild.</span>
+              </span>
+            </label>
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Visual-Modus" style={{ marginTop: 10 }}>
+              {(
+                [
+                  ['off', 'Aus'],
+                  ['fractal', 'Fraktale'],
+                  ['figures', 'Figuren'],
+                  ['mix', 'Mix'],
+                  ['auto', 'Auto']
+                ] as Array<[VisualMode, string]>
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={(draft.visualMode ?? 'auto') === value}
+                  className={(draft.visualMode ?? 'auto') === value ? 'is-active' : ''}
+                  onClick={() => update('visualMode', value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="sp-field-hint">
+              Auto wechselt weich zwischen den Szenen (Songwechsel, Zeitspanne, Energie). Mix: Fraktal im Hintergrund,
+              Figuren davor.
+            </div>
+
+            <div style={{ marginTop: 10 }}>
+              <label>Stil-Profil</label>
+              <div className="sp-mode-toggle" role="radiogroup" aria-label="Stil-Profil">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={(draft.visualStyle ?? 'balanced') === 'balanced'}
+                  className={(draft.visualStyle ?? 'balanced') === 'balanced' ? 'is-active' : ''}
+                  onClick={() => update('visualStyle', 'balanced')}
+                >
+                  Ausgeglichen
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.visualStyle === 'concert'}
+                  className={draft.visualStyle === 'concert' ? 'is-active' : ''}
+                  onClick={() => update('visualStyle', 'concert')}
+                >
+                  Techno-Konzert
+                </button>
+              </div>
+              {draft.visualStyle === 'concert' ? (
+                <div className="sp-visual-style-warning">
+                  Wirklich flashy: harte Beat-Lichtimpulse ohne Sanfte-Deckel (strobo-artig, Laser-Beams,
+                  Drop-Bursts). Nur mit Bedacht nutzen – „Ruhige Bewegung“ unten überschreibt das Profil.
+                </div>
+              ) : (
+                <div className="sp-field-hint">
+                  Ausgeglichen: Die Sanfte-Dynamik-Deckel greifen, Visuals reagieren dezent auf den Takt.
+                </div>
+              )}
+            </div>
+
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Figuren-Formation" style={{ marginTop: 8 }}>
+              {(
+                [
+                  ['stage', 'Bühne'],
+                  ['orbit', 'Kreis'],
+                  ['weightless', 'Schwerelos'],
+                  ['mirror', 'Spiegel-Duo']
+                ] as Array<[VisualFormation, string]>
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={(draft.visualFormation ?? 'stage') === value}
+                  className={(draft.visualFormation ?? 'stage') === value ? 'is-active' : ''}
+                  onClick={() => update('visualFormation', value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Reaktionsstärke · {Math.round(clampVisualIntensity(draft.visualIntensity) * 100)} %
+              <input
+                type="range"
+                min={0}
+                max={1.5}
+                step={0.05}
+                value={clampVisualIntensity(draft.visualIntensity)}
+                onChange={(e) => update('visualIntensity', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+            </label>
+
+            <div style={{ marginTop: 10 }}>
+              <label>Takt-Reaktion</label>
+              <div className="sp-mode-toggle" role="radiogroup" aria-label="Takt-Reaktion">
+                {(
+                  [
+                    [1, 'Jeder Beat'],
+                    [2, 'Jeder 2. Beat'],
+                    [4, 'Nur Takt (1)']
+                  ] as Array<[number, string]>
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={clampBeatDivision(draft.visualBeatDivision) === value}
+                    className={clampBeatDivision(draft.visualBeatDivision) === value ? 'is-active' : ''}
+                    onClick={() => update('visualBeatDivision', value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="sp-field-hint">
+                Wie oft die Visuals auf einen Takt reagieren: jeder Kick, nur Halbe oder nur der Downbeat am Taktanfang.
+              </div>
+            </div>
+
+            <div style={{ marginTop: 10 }}>
+              <label>Tempo</label>
+              <div className="sp-mode-toggle" role="radiogroup" aria-label="Tempo-Quelle">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={clampFixedBpm(draft.visualFixedBpm) === 0}
+                  className={clampFixedBpm(draft.visualFixedBpm) === 0 ? 'is-active' : ''}
+                  onClick={() => update('visualFixedBpm', 0)}
+                >
+                  Auto (erkennen)
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={clampFixedBpm(draft.visualFixedBpm) > 0}
+                  className={clampFixedBpm(draft.visualFixedBpm) > 0 ? 'is-active' : ''}
+                  onClick={() => update('visualFixedBpm', clampFixedBpm(draft.visualFixedBpm) || 128)}
+                >
+                  Festes BPM
+                </button>
+              </div>
+              {clampFixedBpm(draft.visualFixedBpm) > 0 ? (
+                <label style={{ display: 'block', marginTop: 8 }}>
+                  Tempo · {clampFixedBpm(draft.visualFixedBpm)} BPM
+                  <input
+                    type="range"
+                    min={80}
+                    max={160}
+                    step={1}
+                    value={clampFixedBpm(draft.visualFixedBpm)}
+                    onChange={(e) => update('visualFixedBpm', Number(e.target.value))}
+                    style={{ width: '100%' }}
+                  />
+                  <span className="sp-field-hint">Überschreibt die erkannte Geschwindigkeit für Beat-Phase und Rotation.</span>
+                </label>
+              ) : null}
+            </div>
+
+            <label style={{ display: 'block', marginTop: 10 }}>
+              Geschwindigkeit · {clampVisualSpeed(draft.visualSpeed).toFixed(1)}×
+              <input type="range" min={0.5} max={2} step={0.1} value={clampVisualSpeed(draft.visualSpeed)} onChange={(e) => update('visualSpeed', Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Beat-Empfindlichkeit · {clampVisualSensitivity(draft.visualSensitivity).toFixed(1)}×
+              <input type="range" min={0.5} max={2} step={0.1} value={clampVisualSensitivity(draft.visualSensitivity)} onChange={(e) => update('visualSensitivity', Number(e.target.value))} style={{ width: '100%' }} />
+              <span className="sp-field-hint">Niedrig = nur klare Kicks, hoch = reagiert auf jeden leisen Impuls.</span>
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Beat-Wucht · {clampVisualPunch(draft.visualPunch).toFixed(1)}×
+              <input type="range" min={0} max={2} step={0.1} value={clampVisualPunch(draft.visualPunch)} onChange={(e) => update('visualPunch', Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Bass-Reaktion · {clampBandGain(draft.visualBassGain).toFixed(1)}×
+              <input type="range" min={0} max={2} step={0.1} value={clampBandGain(draft.visualBassGain)} onChange={(e) => update('visualBassGain', Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Mitten-Reaktion · {clampBandGain(draft.visualMidGain).toFixed(1)}×
+              <input type="range" min={0} max={2} step={0.1} value={clampBandGain(draft.visualMidGain)} onChange={(e) => update('visualMidGain', Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Höhen-Reaktion · {clampBandGain(draft.visualHighGain).toFixed(1)}×
+              <input type="range" min={0} max={2} step={0.1} value={clampBandGain(draft.visualHighGain)} onChange={(e) => update('visualHighGain', Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Laser-Stärke · {clampBeamScale(draft.visualBeamScale).toFixed(1)}×
+              <input type="range" min={0} max={2} step={0.1} value={clampBeamScale(draft.visualBeamScale)} onChange={(e) => update('visualBeamScale', Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Figuren-Sprungstärke · {clampJumpScale(draft.visualJumpScale).toFixed(1)}×
+              <input type="range" min={0} max={2} step={0.1} value={clampJumpScale(draft.visualJumpScale)} onChange={(e) => update('visualJumpScale', Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
+
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Sync-Offset · {draft.visualOffsetMs && draft.visualOffsetMs > 0 ? '+' : ''}
+              {clampVisualOffsetMs(draft.visualOffsetMs)} ms
+              <input
+                type="range"
+                min={-500}
+                max={500}
+                step={10}
+                value={clampVisualOffsetMs(draft.visualOffsetMs)}
+                onChange={(e) => update('visualOffsetMs', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+              <span className="sp-field-hint">Gleicht Audio-Verzögerung (Bluetooth/TV) aus: + = Visuals später.</span>
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Hintergrund-Dimming (Lyrics-Kontrast) · {clampVisualDim(draft.visualDim)} %
+              <input
+                type="range"
+                min={0}
+                max={80}
+                step={5}
+                value={clampVisualDim(draft.visualDim)}
+                onChange={(e) => update('visualDim', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+            </label>
+            <label style={{ display: 'block', marginTop: 8 }}>
+              Max. Figuren · {clampMaxFigures(draft.visualMaxFigures)}
+              <input
+                type="range"
+                min={1}
+                max={12}
+                step={1}
+                value={clampMaxFigures(draft.visualMaxFigures)}
+                onChange={(e) => update('visualMaxFigures', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+            </label>
+
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Qualität" style={{ marginTop: 10 }}>
+              {(
+                [
+                  ['auto', 'Qualität Auto'],
+                  ['low', 'Niedrig'],
+                  ['medium', 'Mittel'],
+                  ['high', 'Hoch']
+                ] as Array<[VisualQuality, string]>
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={(draft.visualQuality ?? 'auto') === value}
+                  className={(draft.visualQuality ?? 'auto') === value ? 'is-active' : ''}
+                  onClick={() => update('visualQuality', value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="sp-field-hint">Auto senkt die interne Auflösung, wenn die Bildrate unter ~45 FPS fällt.</div>
+
+            <div style={{ marginTop: 10 }}>
+              <label>Farbquelle</label>
+              <div className="sp-mode-toggle" role="radiogroup" aria-label="Farbquelle">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={(draft.visualColorSource ?? 'cover') === 'cover'}
+                  className={(draft.visualColorSource ?? 'cover') === 'cover' ? 'is-active' : ''}
+                  onClick={() => update('visualColorSource', 'cover')}
+                >
+                  Cover-Farben
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.visualColorSource === 'preset'}
+                  className={draft.visualColorSource === 'preset' ? 'is-active' : ''}
+                  onClick={() => update('visualColorSource', 'preset')}
+                >
+                  Preset-Palette
+                </button>
+              </div>
+              {draft.visualColorSource === 'preset' ? (
+                <label style={{ display: 'block', marginTop: 8 }}>
+                  Palette
+                  <select
+                    value={draft.visualPresetPalette ?? 'neon'}
+                    onChange={(e) => update('visualPresetPalette', e.target.value)}
+                    style={{ width: '100%', marginTop: 6 }}
+                  >
+                    {Object.entries(PRESET_PALETTES).map(([id, def]) => (
+                      <option key={id} value={id}>
+                        {def.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+
+            <label className="sp-checkbox-row" style={{ marginTop: 10 }}>
+              <input
+                type="checkbox"
+                checked={draft.visualGentle ?? true}
+                onChange={(e) => update('visualGentle', e.target.checked)}
+              />
+              <span>
+                <b>Sanfte Dynamik / Flash-Schutz</b>
+                <span className="sp-field-hint">Begrenzt Helligkeitssprünge und Beat-Impulse (kein Stroboskop).</span>
+              </span>
+            </label>
+            <label className="sp-checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.visualReducedMotion ?? systemReducedMotion}
+                onChange={(e) => update('visualReducedMotion', e.target.checked)}
+              />
+              <span>
+                <b>Ruhige Bewegung</b>
+                <span className="sp-field-hint">
+                  Wie „prefers-reduced-motion“ – langsame, dezente Visuals. Standard folgt der Systemeinstellung.
+                </span>
+              </span>
+            </label>
+            <label className="sp-checkbox-row">
+              <input
+                type="checkbox"
+                checked={draft.visualUseBuiltins ?? true}
+                onChange={(e) => update('visualUseBuiltins', e.target.checked)}
+              />
+              <span>
+                <b>Eingebaute Figuren</b>
+                <span className="sp-field-hint">Geister, Sterne &amp; Co. tanzen mit, bis eigene Bilder aktiv sind.</span>
+              </span>
+            </label>
+
+            <FigureManager
+              activeSet={draft.visualFigureSet ?? ''}
+              onActiveSetChange={(set) => update('visualFigureSet', set)}
+            />
+          </div>
+
+          <div className="sp-field">
             <label htmlFor="soloistKey">Soloist API-Key{soloistKeyConfigured ? ' · hinterlegt' : ''}</label>
             <input
               id="soloistKey"
@@ -290,7 +731,7 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             />
             <span>
               <b>Audio-Visualizer</b>
-              <span className="sp-field-hint">Pulsierende Balken als Hintergrund passend zur Musik (Now Playing und Idle).</span>
+              <span className="sp-field-hint">Pulsierende Balken als Hintergrund passend zur Musik (Now Playing und Idle). Liefert auch die Live-Daten für die Karaoke-Visuals.</span>
             </span>
           </label>
 
@@ -362,85 +803,11 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
           </div>
 
           <div className="sp-field">
-            <label>Vote-Skip &amp; Host-Skip</label>
-            <label className="sp-checkbox-row">
-              <input
-                type="checkbox"
-                checked={draft.voteSkipEnabled ?? true}
-                onChange={(e) => update('voteSkipEnabled', e.target.checked)}
-              />
-              <span>
-                <b>Vote-Skip aktiv</b>
-                <span className="sp-field-hint">Reguläre Skip-Klicks zählen als Stimme; der Song wechselt erst ab der Schwelle.</span>
-              </span>
-            </label>
-            <div className="sp-mode-toggle" role="radiogroup" aria-label="Vote-Modus" style={{ marginTop: 8 }}>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={(draft.voteMode ?? 'fixed') === 'fixed'}
-                className={(draft.voteMode ?? 'fixed') === 'fixed' ? 'is-active' : ''}
-                onClick={() => update('voteMode', 'fixed')}
-              >
-                Fest
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={draft.voteMode === 'ratio'}
-                className={draft.voteMode === 'ratio' ? 'is-active' : ''}
-                onClick={() => update('voteMode', 'ratio')}
-              >
-                Prozent
-              </button>
+            <label>Host-Skip</label>
+            <div className="sp-field-hint">
+              Der Skip-Button überspringt sofort (kein Voting mehr). Der Host-Skip ist der zusätzliche,
+              ggf. PIN-geschützte Sofort-Skip per Shortcut oder Shift+Klick.
             </div>
-            <label style={{ display: 'block', marginTop: 12 }}>
-              Stimmen (fest) · {draft.voteFixedThreshold ?? 3}
-              <input
-                type="range"
-                min={1}
-                max={10}
-                step={1}
-                value={draft.voteFixedThreshold ?? 3}
-                onChange={(e) => update('voteFixedThreshold', Number(e.target.value))}
-                style={{ width: '100%' }}
-              />
-            </label>
-            <label style={{ display: 'block', marginTop: 8 }}>
-              Anteil aktiver Nutzer · {Math.round((draft.voteRatio ?? 0.5) * 100)} %
-              <input
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.1}
-                value={draft.voteRatio ?? 0.5}
-                onChange={(e) => update('voteRatio', Number(e.target.value))}
-                style={{ width: '100%' }}
-              />
-            </label>
-            <label style={{ display: 'block', marginTop: 8 }}>
-              Mindeststimmen · {draft.voteMinVotes ?? 1}
-              <input
-                type="range"
-                min={1}
-                max={5}
-                step={1}
-                value={draft.voteMinVotes ?? 1}
-                onChange={(e) => update('voteMinVotes', Number(e.target.value))}
-                style={{ width: '100%' }}
-              />
-            </label>
-            <label className="sp-checkbox-row" style={{ marginTop: 8 }}>
-              <input
-                type="checkbox"
-                checked={draft.voteAllowWithdraw ?? true}
-                onChange={(e) => update('voteAllowWithdraw', e.target.checked)}
-              />
-              <span>
-                <b>Stimme zurückziehen erlaubt</b>
-                <span className="sp-field-hint">Erneuter Klick auf den Skip-Button zieht die eigene Stimme zurück.</span>
-              </span>
-            </label>
             <label className="sp-checkbox-row" style={{ marginTop: 8 }}>
               <input
                 type="checkbox"
@@ -552,6 +919,9 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
           <div className="sp-settings-shortcuts">
             <span>
               <kbd>K</kbd> Karaoke
+            </span>
+            <span>
+              <kbd>V</kbd> Visuals-Modus
             </span>
             <span>
               <kbd>H</kbd> Audio-Hub

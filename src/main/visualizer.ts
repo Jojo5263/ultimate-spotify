@@ -1,10 +1,14 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
+import type { Settings } from '../shared/types'
 
 /**
  * Audio-Visualizer-Datenquelle: nimmt den Monitor der Standard-Senke
  * (PipeWire/Pulse) als PCM auf, rechnet im Main-Prozess eine kleine FFT
- * und sendet 24 logarithmische Pegelbänder ~20×/s an den Renderer.
+ * und sendet 24 logarithmische Pegelbänder ~40×/s an den Renderer.
+ * Jeder Frame trägt Sequenznummer und Aufnahme-Zeitstempel (Fensterzentrum
+ * im PCM-Strom), damit der Renderer Onsets auf der Audio-Zeitskala
+ * verankern kann statt auf der (jitterbehafteten) Empfangszeit.
  * Bewusst ohne Dependencies (eigene FFT-Implementierung).
  */
 
@@ -12,9 +16,9 @@ const execFileAsync = promisify(execFile)
 
 const SAMPLE_RATE = 22050
 const FFT_SIZE = 2048
-const HOP_SIZE = 1024
+const HOP_SIZE = 512
 const BAND_COUNT = 24
-const SEND_INTERVAL_MS = 50
+const SEND_INTERVAL_MS = 25
 
 /** Iterativer Cooley-Tukey-FFT (radix-2), In-place auf Real/Imag-Paaren. */
 function fftMagnitudes(samples: Float32Array): Float32Array {
@@ -74,10 +78,13 @@ for (let i = 0; i < FFT_SIZE; i += 1) {
 }
 
 /**
- * Pegelbänder aus PCM-Samples berechnen (24 logarithmische Bänder, 0..1).
- * Pure Funktion (testbar).
+ * Pegelbänder + Kick-Hüllkurve aus PCM-Samples berechnen (eine FFT).
+ * Pure Funktion (testbar). Die Kick-Hüllkurve mittelt die linearen
+ * Magnituden der tiefsten Bins (~20–120 Hz) – sie reagiert auf den
+ * Sub-Bass-Impuls einer Kickdrum deutlich zeitnäher als die
+ * logarithmisch komprimierten Anzeige-Bänder.
  */
-export function computeBands(samples: Float32Array, bandCount = BAND_COUNT): number[] {
+export function computeBandsAndKick(samples: Float32Array, bandCount = BAND_COUNT): { bands: number[]; kick: number } {
   const framed = new Float32Array(FFT_SIZE)
   const limit = Math.min(samples.length, FFT_SIZE)
   for (let i = 0; i < limit; i += 1) framed[i] = samples[i] * WINDOW[i]
@@ -97,19 +104,62 @@ export function computeBands(samples: Float32Array, bandCount = BAND_COUNT): num
     const level = Math.log1p(peak * 60) / Math.log1p(60)
     bands.push(Math.max(0, Math.min(1, level)))
   }
-  return bands
+
+  // Kick-Hüllkurve: mittlere Magnitude der Bins 2..11 (~21–118 Hz).
+  let kickSum = 0
+  const kickBins = 10
+  for (let i = 0; i < kickBins; i += 1) kickSum += magnitudes[minBin + i] ?? 0
+  const kickMean = kickSum / kickBins
+  const kick = Math.max(0, Math.min(1, kickMean * 28))
+  return { bands, kick }
+}
+
+/** Pegelbänder aus PCM-Samples berechnen (24 logarithmische Bänder, 0..1). */
+export function computeBands(samples: Float32Array, bandCount = BAND_COUNT): number[] {
+  return computeBandsAndKick(samples, bandCount).bands
+}
+
+/** Dedizierte Kick-/Sub-Bass-Hüllkurve 0..1 aus PCM-Samples. */
+export function computeKickLevel(samples: Float32Array): number {
+  return computeBandsAndKick(samples).kick
+}
+
+/**
+ * RMS-Pegel (0..~1) aus PCM-Samples. Pure Funktion (testbar).
+ * Dient der Karaoke-Sync-Engine als Gesamtenergie neben den 24 Bändern.
+ */
+export function computeRms(samples: Float32Array): number {
+  if (samples.length === 0) return 0
+  let sum = 0
+  for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i]
+  return Math.sqrt(sum / samples.length)
+}
+
+export type VisualizerFrameData = {
+  bands: number[]
+  rms: number
+  kick: number
+  seq: number
+  /** Wall-Clock (Date.now) des Fensterzentrums im PCM-Strom. */
+  captureTsMs: number
+  /** Wall-Clock (Date.now) beim Senden (wird im Sendetimer gesetzt). */
+  sentAtMs: number
 }
 
 export class VisualizerService {
   private proc: ChildProcess | null = null
   private buffer: Buffer = Buffer.alloc(0)
   private sendTimer: NodeJS.Timeout | null = null
-  private latestLevels: number[] | null = null
+  private latestFrame: VisualizerFrameData | null = null
   private stopped = true
-  private readonly onLevels: (levels: number[]) => void
+  private readonly onFrame: (frame: VisualizerFrameData) => void
+  /** Absolute Position von buffer[0] im PCM-Strom (Samples). */
+  private bufferStartSample = 0
+  private totalBytesRead = 0
+  private frameSeq = 0
 
-  constructor(onLevels: (levels: number[]) => void) {
-    this.onLevels = onLevels
+  constructor(onFrame: (frame: VisualizerFrameData) => void) {
+    this.onFrame = onFrame
   }
 
   get running(): boolean {
@@ -129,6 +179,10 @@ export class VisualizerService {
 
     this.stopped = false
     this.buffer = Buffer.alloc(0)
+    this.bufferStartSample = 0
+    this.totalBytesRead = 0
+    this.frameSeq = 0
+    this.latestFrame = null
     const proc = spawn(
       'ffmpeg',
       ['-f', 'pulse', '-i', monitor, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 'f32le', 'pipe:1'],
@@ -137,6 +191,7 @@ export class VisualizerService {
     this.proc = proc
 
     proc.stdout?.on('data', (chunk: Buffer) => {
+      this.totalBytesRead += chunk.length
       this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
       const frameBytes = FFT_SIZE * 4
       const hopBytes = HOP_SIZE * 4
@@ -146,15 +201,32 @@ export class VisualizerService {
         for (let i = 0; i < FFT_SIZE; i += 1) {
           samples[i] = slice.readFloatLE(i * 4)
         }
-        this.latestLevels = computeBands(samples)
+        const frameSamples = samples.subarray(0, HOP_SIZE)
+        const { bands, kick } = computeBandsAndKick(samples)
+        // Aufnahmezeit des Fensterzentrums: Alles, was nach dem Zentrum
+        // schon gelesen wurde, ist genau so alt.
+        const centerSample = this.bufferStartSample + FFT_SIZE / 2
+        const ageMs = Math.max(0, (this.totalBytesRead / 4 - centerSample) / SAMPLE_RATE) * 1000
+        this.frameSeq += 1
+        this.latestFrame = {
+          bands,
+          rms: computeRms(frameSamples),
+          kick,
+          seq: this.frameSeq,
+          captureTsMs: Date.now() - ageMs,
+          sentAtMs: 0
+        }
         this.buffer = this.buffer.subarray(hopBytes)
+        this.bufferStartSample += HOP_SIZE
       }
     })
     proc.on('error', () => this.handleExit())
     proc.on('exit', () => this.handleExit())
 
     this.sendTimer = setInterval(() => {
-      if (this.latestLevels && !this.stopped) this.onLevels(this.latestLevels)
+      if (this.latestFrame && !this.stopped) {
+        this.onFrame({ ...this.latestFrame, sentAtMs: Date.now() })
+      }
     }, SEND_INTERVAL_MS)
   }
 
@@ -167,7 +239,16 @@ export class VisualizerService {
       this.sendTimer = null
     }
     // Einmalig Stille melden, damit der Renderer die Balken absenkt.
-    this.onLevels(new Array(BAND_COUNT).fill(0))
+    const now = Date.now()
+    this.frameSeq += 1
+    this.onFrame({
+      bands: new Array(BAND_COUNT).fill(0),
+      rms: 0,
+      kick: 0,
+      seq: this.frameSeq,
+      captureTsMs: now,
+      sentAtMs: now
+    })
   }
 
   stop(): void {
@@ -189,4 +270,14 @@ export class VisualizerService {
     this.stop()
     await this.start()
   }
+}
+
+/**
+ * Muss die Loopback-Aufzeichnung laufen? Sie versorgt sowohl den Balken-
+ * Visualizer (Now Playing/Idle) als auch die Karaoke-Sync-Engine. Läuft,
+ * sobald eines der beiden Features aktiv ist.
+ */
+export function captureNeeded(settings: Pick<Settings, 'visualizerEnabled' | 'karaokeVisualsEnabled' | 'visualMode'>): boolean {
+  if (settings.visualizerEnabled !== false) return true
+  return settings.karaokeVisualsEnabled !== false && Boolean(settings.visualMode) && settings.visualMode !== 'off'
 }

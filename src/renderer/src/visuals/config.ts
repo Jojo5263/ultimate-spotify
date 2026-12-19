@@ -1,0 +1,134 @@
+import type { Settings } from '@shared/types'
+
+/**
+ * Zentrale Klemm-/Grenzwerte der Karaoke-Visuals. Eine Stelle, damit
+ * Einstellungen, Quick-Toggle und Sync-Engine dieselben Limits nutzen.
+ */
+
+export const MAX_DEVICE_PIXEL_RATIO = 2
+export const MAX_FIGURES_LIMIT = 12
+export const VISUAL_OFFSET_LIMIT_MS = 500
+export const VISUAL_DIM_LIMIT = 80
+
+export function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value))
+}
+
+export function clampNumber(value: number | undefined, min: number, max: number, fallback: number): number {
+  if (value === undefined || Number.isNaN(value)) return fallback
+  return Math.max(min, Math.min(max, value))
+}
+
+/** Reaktionsstärke 0..1.5 (Standard 1). */
+export function clampVisualIntensity(value: number | undefined): number {
+  return clampNumber(value, 0, 1.5, 1)
+}
+
+/** Sync-Offset -500..+500 ms (Standard 0). */
+export function clampVisualOffsetMs(value: number | undefined): number {
+  return Math.round(clampNumber(value, -VISUAL_OFFSET_LIMIT_MS, VISUAL_OFFSET_LIMIT_MS, 0))
+}
+
+/** Abdunklung hinter dem Text 0..80 % (Standard 45). */
+export function clampVisualDim(value: number | undefined): number {
+  return Math.round(clampNumber(value, 0, VISUAL_DIM_LIMIT, 45))
+}
+
+/** Maximal gleichzeitige Figuren 1..12 (Standard 8). */
+export function clampMaxFigures(value: number | undefined): number {
+  return Math.round(clampNumber(value, 1, MAX_FIGURES_LIMIT, 8))
+}
+
+/** Skalierung einer Einzelfigur 0.3..2 (Standard 1). */
+export function clampFigureScale(value: number | undefined): number {
+  return clampNumber(value, 0.3, 2, 1)
+}
+
+/** Sprungstärke einer Einzelfigur 0..2 (Standard 1). */
+export function clampJumpStrength(value: number | undefined): number {
+  return clampNumber(value, 0, 2, 1)
+}
+
+/**
+ * Effektive Intensität am Rad: Flash-Schutz begrenzt die Dynamik hart,
+ * Reduced Motion drosselt sie zusätzlich. (Reine Funktion, testbar.)
+ */
+export function effectiveIntensity(settings: Pick<Settings, 'visualIntensity' | 'visualGentle' | 'visualReducedMotion' | 'visualStyle'> | null | undefined): number {
+  let v = clampVisualIntensity(settings?.visualIntensity)
+  if (settings?.visualReducedMotion) {
+    // Reduced Motion überschreibt jedes Profil – auch Techno-Konzert.
+    return Math.min(v, 0.45)
+  }
+  if (settings?.visualStyle === 'concert') {
+    // Wirklich flashy: Sanfte-Deckel entfällt, Intensität wird angehoben.
+    return Math.min(2.2, v * 1.45)
+  }
+  if (settings?.visualGentle !== false) v = Math.min(v, 1)
+  return v
+}
+
+/**
+ * Dynamik-Limit für Beat-Impulse/Helligkeit (Flash-Schutz).
+ * Techno-Konzert hebt den Deckel bewusst auf (>1 = harte, gesättigte Pulse);
+ * Reduced Motion bleibt davon ausgenommen.
+ */
+export function gentlePulseCap(settings: Pick<Settings, 'visualGentle' | 'visualReducedMotion' | 'visualStyle'> | null | undefined): number {
+  if (settings?.visualReducedMotion) return 0.25
+  if (settings?.visualStyle === 'concert') return 1.6
+  if (settings?.visualGentle !== false) return 0.55
+  return 1
+}
+
+/** Ist das Techno-Konzert-Profil aktiv (Reduced Motion hat Vorrang)? */
+export function isConcertProfile(settings: Pick<Settings, 'visualStyle' | 'visualReducedMotion'> | null | undefined): boolean {
+  return settings?.visualStyle === 'concert' && !settings?.visualReducedMotion
+}
+
+/** Taktteilung auf die erlaubten Stufen 1/2/4 klemmen (Standard 1). */
+export function clampBeatDivision(value: number | undefined): number {
+  if (value === 2 || value === 4) return value
+  if (typeof value === 'number' && value > 3) return 4
+  if (typeof value === 'number' && value > 1.5) return 2
+  return 1
+}
+
+/** Globale Animations-Geschwindigkeit 0.5–2 (Standard 1). */
+export function clampVisualSpeed(value: number | undefined): number {
+  return clampNumber(value, 0.5, 2, 1)
+}
+
+/** Onset-Empfindlichkeit 0.5–2 (Standard 1). */
+export function clampVisualSensitivity(value: number | undefined): number {
+  return clampNumber(value, 0.5, 2, 1)
+}
+
+/** Beat-Wucht 0–2 (Standard 1). */
+export function clampVisualPunch(value: number | undefined): number {
+  return clampNumber(value, 0, 2, 1)
+}
+
+/** Band-Verstärkung (Bass/Mitten/Höhen) 0–2 (Standard 1). */
+export function clampBandGain(value: number | undefined): number {
+  return clampNumber(value, 0, 2, 1)
+}
+
+/** Festes Tempo: 0 = Auto, sonst 60–180 BPM geklemmt (UI-Slider: 80–160). */
+export function clampFixedBpm(value: number | undefined): number {
+  if (value === undefined || Number.isNaN(value) || value <= 0) return 0
+  return Math.round(clampNumber(value, 60, 180, 0))
+}
+
+/** Laser-Stärke 0–2 (Standard 1). */
+export function clampBeamScale(value: number | undefined): number {
+  return clampNumber(value, 0, 2, 1)
+}
+
+/** Globale Figuren-Sprungstärke 0–2 (Standard 1). */
+export function clampJumpScale(value: number | undefined): number {
+  return clampNumber(value, 0, 2, 1)
+}
+
+/** Zusätzliche Abdunklung für Lyrics-Kontrast im Konzert-Profil (Prozentpunkte). */
+export function concertDimBonus(settings: Pick<Settings, 'visualStyle' | 'visualReducedMotion'> | null | undefined): number {
+  return isConcertProfile(settings) ? 12 : 0
+}

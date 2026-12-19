@@ -69,8 +69,9 @@ type ShellProps = {
   settings: Settings
   deviceName: string
   isPlaying: boolean
-  vote: { votes: number; needed: number; youVoted: boolean; visible: boolean } | null
-  onVoteClick: (event: { shiftKey: boolean }) => void
+  onSkipClick: (event: { shiftKey: boolean }) => void
+  /** Kurzer Fehlerhinweis direkt am Skip-Button (z. B. Gerät reagiert nicht). */
+  skipNotice?: string | null
   children: ReactNode
 }
 
@@ -82,8 +83,8 @@ export function SpotifyShell({
   settings,
   deviceName,
   isPlaying,
-  vote,
-  onVoteClick,
+  onSkipClick,
+  skipNotice,
   children
 }: ShellProps): React.JSX.Element {
   const jamUrl = settings.jamUrl.trim()
@@ -247,7 +248,7 @@ export function SpotifyShell({
 
       {mode === 'now' ? <QueuePanel upcoming={queue.upcoming} /> : null}
 
-      <PlayerBar playback={playback} isPlaying={isPlaying} deviceName={deviceName} vote={vote} onVoteClick={onVoteClick} />
+      <PlayerBar playback={playback} isPlaying={isPlaying} deviceName={deviceName} onSkipClick={onSkipClick} skipNotice={skipNotice} />
 
       <div className="sp-sr-only" aria-live="polite">
         {settings.tickerText}
@@ -385,14 +386,14 @@ function PlayerBar({
   playback,
   isPlaying,
   deviceName,
-  vote,
-  onVoteClick
+  onSkipClick,
+  skipNotice
 }: {
   playback: PlaybackSnapshot | null
   isPlaying: boolean
   deviceName: string
-  vote: { votes: number; needed: number; youVoted: boolean; visible: boolean } | null
-  onVoteClick: (event: { shiftKey: boolean }) => void
+  onSkipClick: (event: { shiftKey: boolean }) => void
+  skipNotice?: string | null
 }): React.JSX.Element {
   const track = playback?.track ?? null
   const paused = Boolean(track) && !isPlaying
@@ -431,16 +432,16 @@ function PlayerBar({
           </span>
           <button
             type="button"
-            className={`sp-ctrl-btn${vote?.youVoted ? ' is-voted' : ''}`}
-            onClick={onVoteClick}
-            aria-label="Song überspringen (Abstimmung)"
-            title="Abstimmen zum Überspringen – Shift+Klick: Host-Skip"
+            className="sp-ctrl-btn"
+            onClick={onSkipClick}
+            aria-label="Song überspringen"
+            title="Song überspringen – Shift+Klick: Host-Skip"
           >
             <IconNext className="sp-ico sp-ctrl" />
           </button>
-          {vote?.visible ? (
-            <span className="sp-vote-count" aria-label={`${vote.votes} von ${vote.needed} Stimmen`}>
-              {vote.votes}/{vote.needed}
+          {skipNotice ? (
+            <span className="sp-skip-notice" role="status">
+              {skipNotice}
             </span>
           ) : null}
           <IconRepeat className="sp-ico sp-ctrl sp-ctrl--dim" />

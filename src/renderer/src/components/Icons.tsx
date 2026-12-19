@@ -211,6 +211,16 @@ export function IconMic(props: IconProps): React.JSX.Element {
   )
 }
 
+export function IconVisuals(props: IconProps): React.JSX.Element {
+  return (
+    <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M6 3.5 7.1 6.7 10.3 7.8 7.1 8.9 6 12.1 4.9 8.9 1.7 7.8 4.9 6.7Z" />
+      <path d="M17.5 10.5 18.3 12.8 20.6 13.6 18.3 14.4 17.5 16.7 16.7 14.4 14.4 13.6 16.7 12.8Z" />
+      <path d="M5 17.5c1.4 2.3 3.6 3.5 7 3.5 3 0 5.4-1.4 6.6-3.4" />
+    </svg>
+  )
+}
+
 export function IconRefresh(props: IconProps): React.JSX.Element {
   return (
     <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" {...props}>

@@ -8,8 +8,6 @@ import type {
   PartyfyApi,
   RuntimeFlags,
   Settings,
-  VoteActionResult,
-  VoteSnapshot,
   WindowMode
 } from '../shared/types'
 
@@ -62,23 +60,17 @@ const api: PartyfyApi = {
     ipcRenderer.on('visualizer:levels', listener)
     return () => ipcRenderer.removeListener('visualizer:levels', listener)
   },
-  getVoteSnapshot: (uuid?: string) =>
-    ipcRenderer.invoke('vote:get-snapshot', uuid) as Promise<VoteSnapshot>,
-  castVote: (payload: { uuid: string; playbackInstanceId: string }) =>
-    ipcRenderer.invoke('vote:cast', payload) as Promise<VoteActionResult>,
-  withdrawVote: (payload: { uuid: string; playbackInstanceId: string }) =>
-    ipcRenderer.invoke('vote:withdraw', payload) as Promise<VoteActionResult>,
-  hostSkip: (payload: { playbackInstanceId: string }) =>
-    ipcRenderer.invoke('vote:host-skip', payload) as Promise<VoteActionResult>,
-  hostUnlock: (pin: string) => ipcRenderer.invoke('vote:host-unlock', pin) as Promise<{ ok: boolean }>,
-  hostSetPin: (pin: string) => ipcRenderer.invoke('vote:host-set-pin', pin) as Promise<{ ok: boolean }>,
-  getHostStatus: () =>
-    ipcRenderer.invoke('vote:host-status') as Promise<{ hasPin: boolean; unlocked: boolean }>,
-  onVoteChanged: (cb) => {
-    const listener = (_event: unknown, snapshot: VoteSnapshot): void => cb(snapshot)
-    ipcRenderer.on('vote:changed', listener)
-    return () => ipcRenderer.removeListener('vote:changed', listener)
+  onVisualizerFrame: (cb) => {
+    const listener = (_event: unknown, frame: import('../shared/types').VisualizerFrame): void => cb(frame)
+    ipcRenderer.on('visualizer:frame', listener)
+    return () => ipcRenderer.removeListener('visualizer:frame', listener)
   },
+  skipNext: () => ipcRenderer.invoke('skip:next') as Promise<import('../shared/types').SkipResult>,
+  skipHost: () => ipcRenderer.invoke('skip:host') as Promise<import('../shared/types').SkipResult>,
+  hostUnlock: (pin) => ipcRenderer.invoke('host:unlock', pin) as Promise<{ ok: boolean }>,
+  hostSetPin: (pin) => ipcRenderer.invoke('host:set-pin', pin) as Promise<{ ok: boolean }>,
+  getHostStatus: () =>
+    ipcRenderer.invoke('host:status') as Promise<{ hasPin: boolean; unlocked: boolean }>,
   quit: () => ipcRenderer.send('app:quit')
 }
 

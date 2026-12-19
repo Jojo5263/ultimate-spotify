@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import type { BridgeState, HubStatus, VoteSnapshot, PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
+import type { BridgeState, HubStatus, PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
 import { usePartyfy } from './hooks/usePartyfy'
 import { useDemoState } from './hooks/useDemoState'
 import { useCoverPalette } from './hooks/useCoverPalette'
@@ -18,21 +18,6 @@ import { SoloistOffline } from './screens/SoloistOffline'
 import { SettingsOverlay } from './screens/SettingsOverlay'
 
 const DEMO_JAM_URL = 'https://spotify.link/partyfy-demo-jam'
-
-function getDeviceUuid(): string {
-  try {
-    const existing = localStorage.getItem('us-device-uuid')
-    if (existing) return existing
-    const id =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-    localStorage.setItem('us-device-uuid', id)
-    return id
-  } catch {
-    return `dev-${Math.random().toString(36).slice(2, 10)}`
-  }
-}
 
 function matchesChord(e: KeyboardEvent, chord: string): boolean {
   const parts = chord.toLowerCase().split('+').map((p) => p.trim()).filter(Boolean)
@@ -88,71 +73,65 @@ export default function App(): React.JSX.Element {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })
   }, [])
 
-  const [voteSnap, setVoteSnap] = useState<VoteSnapshot | null>(null)
+  const handleVisualsChange = useCallback((patch: Partial<Settings>) => {
+    void window.partyfy.setSettings(patch)
+  }, [])
+
   const [pinOpen, setPinOpen] = useState(false)
-  const voteUuidRef = useRef(getDeviceUuid())
-  const voteSnapRef = useRef<VoteSnapshot | null>(null)
-  useEffect(() => {
-    voteSnapRef.current = voteSnap
-  }, [voteSnap])
+  const [skipNotice, setSkipNotice] = useState<string | null>(null)
+  const skipNoticeTimerRef = useRef<number | null>(null)
 
-  useEffect(() => {
-    let alive = true
-    void window.partyfy
-      .getVoteSnapshot(voteUuidRef.current)
-      .then((snap) => {
-        if (alive) setVoteSnap(snap)
-      })
-      .catch(() => undefined)
-    const off = window.partyfy.onVoteChanged((snap) => {
-      setVoteSnap((prev) => ({
-        ...snap,
-        youVoted: prev?.playbackInstanceId === snap.playbackInstanceId ? prev.youVoted : false
-      }))
-    })
-    return () => {
-      alive = false
-      off()
+  const showSkipNotice = useCallback((message: string) => {
+    setSkipNotice(message)
+    if (skipNoticeTimerRef.current !== null) window.clearTimeout(skipNoticeTimerRef.current)
+    skipNoticeTimerRef.current = window.setTimeout(() => setSkipNotice(null), 4000)
+  }, [])
+
+  const skipErrorText = useCallback((error?: string): string => {
+    switch (error) {
+      case 'skip-in-progress':
+        return 'Skip läuft bereits…'
+      case 'bridge-offline':
+        return 'Kein Gerät verbunden – Skip nicht möglich.'
+      case 'skip-timeout':
+        return 'Skip fehlgeschlagen – Gerät reagiert nicht.'
+      case 'host-disabled':
+        return 'Host-Skip ist deaktiviert.'
+      default:
+        return 'Skip fehlgeschlagen – bitte erneut versuchen.'
     }
   }, [])
 
-  const castVote = useCallback(async () => {
-    const snap = voteSnapRef.current
-    if (!snap?.playbackInstanceId) return
+  const normalSkipAction = useCallback(async () => {
     try {
-      const result = await window.partyfy.castVote({
-        uuid: voteUuidRef.current,
-        playbackInstanceId: snap.playbackInstanceId
-      })
-      setVoteSnap(result.snapshot)
+      const result = await window.partyfy.skipNext()
+      if (!result.ok) showSkipNotice(skipErrorText(result.error))
     } catch {
-      // Voting ist Best-Effort – Fehler ignorieren.
+      showSkipNotice(skipErrorText())
     }
-  }, [])
+  }, [showSkipNotice, skipErrorText])
 
   const hostSkipAction = useCallback(async () => {
-    const snap = voteSnapRef.current
-    if (!snap?.playbackInstanceId) return
     try {
-      const result = await window.partyfy.hostSkip({
-        playbackInstanceId: snap.playbackInstanceId
-      })
-      if (!result.ok && result.error === 'pin-required') {
-        setPinOpen(true)
-        return
+      const result = await window.partyfy.skipHost()
+      if (!result.ok) {
+        if (result.error === 'pin-required') {
+          setPinOpen(true)
+          return
+        }
+        showSkipNotice(skipErrorText(result.error))
       }
-      setVoteSnap(result.snapshot)
     } catch {
-      // ignorieren
+      showSkipNotice(skipErrorText())
     }
-  }, [])
+  }, [showSkipNotice, skipErrorText])
 
-  const onVoteClick = useCallback(
+  const onSkipClick = useCallback(
     (e: { shiftKey: boolean }) => {
       if (e.shiftKey) void hostSkipAction()
-      else void castVote()
+      else void normalSkipAction()
     },
-    [castVote, hostSkipAction]
+    [normalSkipAction, hostSkipAction]
   )
 
 
@@ -403,13 +382,8 @@ export default function App(): React.JSX.Element {
         settings={shellSettings}
         deviceName={deviceName}
         isPlaying={shellPlayback?.status === 'playing'}
-        vote={{
-          votes: voteSnap?.voters ?? 0,
-          needed: voteSnap?.needed ?? (settings.voteFixedThreshold ?? 3),
-          youVoted: voteSnap?.youVoted ?? false,
-          visible: (settings.voteSkipEnabled !== false) && voteSnap !== null
-        }}
-        onVoteClick={onVoteClick}
+        onSkipClick={onSkipClick}
+        skipNotice={skipNotice}
        
        
       >
@@ -440,6 +414,9 @@ export default function App(): React.JSX.Element {
             onGlobalOffsetChange={handleLyricOffsetChange}
             onClose={() => setKaraokeOpen(false)}
             onRetry={lyricsState.retry}
+            settings={settings}
+            palette={palette}
+            onVisualsChange={handleVisualsChange}
           />
         ) : null}
       </AnimatePresence>

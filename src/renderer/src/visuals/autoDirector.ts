@@ -1,0 +1,205 @@
+/**
+ * Auto-Regie: wechselt im Modus `auto` zwischen den Szenen-Presets.
+ * Rein zeitbasiert (Fake-Clock-testbar): Songwechsel-Reset, Mindest-
+ * Verweildauer gegen Schnellwechsel, weiche Crossfade-Dauer, Energie-
+ * Präferenz (ruhige Passage → Fraktal, Druck → Figuren/Mix).
+ */
+
+export const AUTO_SCENES = [
+  'fractal:julia',
+  'figures',
+  'mix',
+  'fractal:kaleido',
+  'fractal:waves'
+] as const
+
+export type AutoDirectorConfig = {
+  rotateSec: number
+  minDwellSec: number
+  crossfadeMs: number
+}
+
+export const DEFAULT_DIRECTOR_CONFIG: AutoDirectorConfig = {
+  rotateSec: 45,
+  minDwellSec: 12,
+  crossfadeMs: 1500
+}
+
+export type DirectorDecision = {
+  active: string
+  /** Neue Szene gestartet (Crossfade läuft), sonst null. */
+  changedTo: string | null
+  transitioning: boolean
+}
+
+export type DirectorUpdateOptions = {
+  /** Abklingender Drop-Impuls der Engine (0..1). */
+  dropPulse?: number
+  /** Breakdown-/Ruhe-Signal der Engine (0..1). */
+  calm?: number
+  /** Techno-Konzert-Profil: Drop-Wechsel mit kurzem Crossfade erlauben. */
+  concert?: boolean
+}
+
+const CONCERT_DROP_CROSSFADE_MS = 600
+
+function hashString(input: string): number {
+  let h = 2166136261
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return Math.abs(h)
+}
+
+export class AutoDirector {
+  private pool: string[]
+  private readonly config: AutoDirectorConfig
+  private active: string
+  private songKey: string | null = null
+  private sceneStartedAt = 0
+  private lastSwitchAt = -Infinity
+  private transition: { from: string; to: string; at: number; dur: number } | null = null
+  private everStarted = false
+
+  constructor(config: Partial<AutoDirectorConfig> = {}, pool: string[] = [...AUTO_SCENES]) {
+    this.config = { ...DEFAULT_DIRECTOR_CONFIG, ...config }
+    this.pool = pool.length > 0 ? pool : [...AUTO_SCENES]
+    this.active = this.pool[0]
+  }
+
+  get current(): string {
+    return this.active
+  }
+
+  get crossfadeMs(): number {
+    return this.config.crossfadeMs
+  }
+
+  /** Dauer des zuletzt gestarteten Crossfades (z. B. 600 ms bei Drop im Konzert-Profil). */
+  get lastTransitionDur(): number {
+    return this.transition?.dur ?? this.config.crossfadeMs
+  }
+
+  setPool(pool: string[]): void {
+    if (pool.length === 0) return
+    this.pool = pool
+    if (!pool.includes(this.active)) {
+      // Aktive Szene entfernt: gleich zur ersten Pool-Szene überblenden.
+      this.transition = { from: this.active, to: pool[0], at: this.sceneStartedAt, dur: this.config.crossfadeMs }
+      this.active = pool[0]
+    }
+  }
+
+  /**
+   * Songwechsel: Startszene deterministisch aus dem Song-Key wählen
+   * (Hash), damit jeder Song frisch beginnt. Gleicher Key = kein Reset.
+   */
+  reset(songKey: string, nowMs: number): string {
+    if (this.songKey === songKey && this.everStarted) return this.active
+    this.songKey = songKey
+    const pick = this.pool[hashString(songKey) % this.pool.length]
+    this.active = pick
+    this.sceneStartedAt = nowMs
+    this.lastSwitchAt = nowMs
+    this.transition = null
+    this.everStarted = true
+    return pick
+  }
+
+  /** Crossfade-Fortschritt 0..1 oder null, wenn gerade kein Übergang läuft. */
+  transitionProgress(nowMs: number): number | null {
+    if (!this.transition) return null
+    const p = (nowMs - this.transition.at) / Math.max(1, this.transition.dur)
+    return Math.max(0, Math.min(1, p))
+  }
+
+  private pickNext(energy: number): string {
+    const calm = ['fractal:julia', 'mix', 'fractal:waves']
+    const driven = ['figures', 'mix', 'fractal:kaleido']
+    const preferred = energy < 0.22 ? calm : energy > 0.55 ? driven : null
+    if (preferred) {
+      // Nächste bevorzugte Szene in Rotationsreihenfolge (nie dieselbe).
+      for (let step = 1; step <= this.pool.length; step += 1) {
+        const idx = this.pool.indexOf(this.active)
+        const cand = this.pool[(idx + step) % this.pool.length]
+        if (cand !== this.active && preferred.includes(cand)) return cand
+      }
+    }
+    const idx = this.pool.indexOf(this.active)
+    return this.pool[(idx + 1) % this.pool.length]
+  }
+
+  /** Energischste Szene aus dem Pool (Mix vor Figuren) – für Drop-Wechsel. */
+  private pickEnergetic(): string | null {
+    for (const cand of ['mix', 'figures', 'fractal:kaleido']) {
+      if (cand !== this.active && this.pool.includes(cand)) return cand
+    }
+    return null
+  }
+
+  private pickCalm(): string | null {
+    for (const cand of ['fractal:julia', 'fractal:waves', 'mix']) {
+      if (cand !== this.active && this.pool.includes(cand)) return cand
+    }
+    return null
+  }
+
+  update(nowMs: number, energy: number, options: DirectorUpdateOptions = {}): DirectorDecision {
+    this.everStarted = true
+    if (this.transition) {
+      if (nowMs - this.transition.at >= this.transition.dur) {
+        this.transition = null
+      } else {
+        return { active: this.active, changedTo: null, transitioning: true }
+      }
+    }
+
+    const dwellMs = nowMs - this.lastSwitchAt
+    const sceneAgeMs = nowMs - this.sceneStartedAt
+    if (this.pool.length < 2) {
+      return { active: this.active, changedTo: null, transitioning: false }
+    }
+
+    // Techno-Drop: sofort (Mindest-Haltezeit halbiert) auf die energischste
+    // Szene, mit kurzem, knackigem Crossfade statt breitem 1,5-s-Blend.
+    if (options.concert && (options.dropPulse ?? 0) > 0.55 && dwellMs >= this.config.minDwellSec * 500) {
+      const next = this.pickEnergetic()
+      if (next) {
+        this.transition = { from: this.active, to: next, at: nowMs, dur: CONCERT_DROP_CROSSFADE_MS }
+        this.active = next
+        this.sceneStartedAt = nowMs
+        this.lastSwitchAt = nowMs
+        return { active: next, changedTo: next, transitioning: true }
+      }
+    }
+
+    if (dwellMs < this.config.minDwellSec * 1000) {
+      return { active: this.active, changedTo: null, transitioning: false }
+    }
+
+    // Breakdown (ruhige Passage): bevorzugt ruhige Fraktal-Szene – auch
+    // vor Ablauf der Rotationszeit, mit normalem Crossfade.
+    if ((options.calm ?? 0) > 0.75) {
+      const calmNext = this.pickCalm()
+      if (calmNext && calmNext !== this.active) {
+        this.transition = { from: this.active, to: calmNext, at: nowMs, dur: this.config.crossfadeMs }
+        this.active = calmNext
+        this.sceneStartedAt = nowMs
+        this.lastSwitchAt = nowMs
+        return { active: calmNext, changedTo: calmNext, transitioning: true }
+      }
+    }
+
+    if (sceneAgeMs < this.config.rotateSec * 1000) {
+      return { active: this.active, changedTo: null, transitioning: false }
+    }
+
+    const next = this.pickNext(energy)
+    this.transition = { from: this.active, to: next, at: nowMs, dur: this.config.crossfadeMs }
+    this.active = next
+    this.sceneStartedAt = nowMs
+    this.lastSwitchAt = nowMs
+    return { active: next, changedTo: next, transitioning: true }
+  }
+}

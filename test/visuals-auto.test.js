@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import { AutoDirector, AUTO_SCENES } from '../src/renderer/src/visuals/autoDirector.ts'
+import { QualityScaler } from '../src/renderer/src/visuals/quality.ts'
+
+describe('AutoDirector', () => {
+  test('song reset is deterministic and stable per song', () => {
+    const director = new AutoDirector()
+    const first = director.reset('spotify:track:aaa', 0)
+    assert.ok(AUTO_SCENES.includes(first))
+    assert.equal(director.reset('spotify:track:aaa', 5000), first)
+    const other = director.reset('spotify:track:bbb', 6000)
+    assert.ok(AUTO_SCENES.includes(other))
+  })
+
+  test('no switch before rotation time; crossfade progress is soft', () => {
+    const director = new AutoDirector({ rotateSec: 10, minDwellSec: 2, crossfadeMs: 1000 })
+    const start = director.reset('song-1', 0)
+    assert.equal(director.update(9999, 0.5).changedTo, null)
+    const decision = director.update(10000, 0.5)
+    assert.ok(decision.changedTo !== null)
+    assert.notEqual(decision.changedTo, start)
+    assert.equal(director.transitionProgress(10000), 0)
+    assert.equal(director.transitionProgress(10500), 0.5)
+    // Während des Crossfades keine weitere Entscheidung.
+    assert.equal(director.update(10400, 0.5).transitioning, true)
+    assert.equal(director.update(10400, 0.5).changedTo, null)
+  })
+
+  test('minimum dwell prevents rapid switching even when rotation elapsed', () => {
+    const director = new AutoDirector({ rotateSec: 1, minDwellSec: 12, crossfadeMs: 500 })
+    director.reset('song-x', 0)
+    let changes = 0
+    for (let t = 1000; t <= 13000; t += 1000) {
+      if (director.update(t, 0.5).changedTo) changes += 1
+    }
+    // Erster Wechsel bei der Mindest-Verweildauer (12 s), danach Ruhephase.
+    assert.equal(changes, 1)
+  })
+
+  test('energy biases the next scene category', () => {
+    const calm = new AutoDirector({ rotateSec: 10, minDwellSec: 0, crossfadeMs: 100 }, ['figures', 'fractal:julia', 'mix'])
+    assert.equal(calm.current, 'figures')
+    assert.equal(calm.update(10001, 0.1).changedTo, 'fractal:julia')
+
+    const driven = new AutoDirector({ rotateSec: 10, minDwellSec: 0, crossfadeMs: 100 }, ['fractal:julia', 'mix', 'figures'])
+    assert.equal(driven.current, 'fractal:julia')
+    assert.equal(driven.update(10001, 0.9).changedTo, 'mix')
+  })
+
+  test('single-scene pool never switches', () => {
+    const director = new AutoDirector({ rotateSec: 1, minDwellSec: 0 }, ['figures'])
+    director.reset('song', 0)
+    assert.equal(director.update(99999, 0.9).changedTo, null)
+    assert.equal(director.current, 'figures')
+  })
+})
+
+describe('QualityScaler', () => {
+  test('fixed levels cap DPR and resolution', () => {
+    const low = new QualityScaler('low')
+    assert.equal(low.dprCap, 1)
+    assert.equal(low.multiplier, 0.55)
+    assert.deepEqual(low.resolve(1000, 500, 3), { width: 550, height: 275 })
+
+    const high = new QualityScaler('high')
+    assert.equal(high.dprCap, 2)
+    assert.deepEqual(high.resolve(1000, 500, 3), { width: 2000, height: 1000 })
+  })
+
+  test('auto steps down below 45 FPS and back up with headroom', () => {
+    const scaler = new QualityScaler('auto')
+    assert.equal(scaler.multiplier, 1)
+    scaler.observeFps(30, 1)
+    scaler.observeFps(30, 1)
+    assert.equal(scaler.multiplier, 0.85)
+    scaler.observeFps(30, 1)
+    scaler.observeFps(30, 1)
+    assert.equal(scaler.multiplier, 0.7)
+
+    for (let i = 0; i < 5; i += 1) scaler.observeFps(60, 1)
+    assert.equal(scaler.multiplier, 0.85)
+
+    scaler.reset()
+    assert.equal(scaler.multiplier, 1)
+  })
+
+  test('global DPR cap of 2 is never exceeded', () => {
+    const scaler = new QualityScaler('high')
+    assert.ok(scaler.effectiveDpr(4) <= 2)
+  })
+})

@@ -267,24 +267,24 @@ export class SoloistBridge extends EventEmitter {
     this.start()
   }
 
-  /** Nächsten Song anfordern (Auto-Fade). */
-  next(): void {
-    this.send('next')
+  /** Nächsten Song anfordern (Auto-Fade). Gibt false zurück, wenn die WebSocket-Verbindung gerade nicht offen war (Befehl wäre sonst still verloren gegangen). */
+  next(): boolean {
+    return this.send('next')
   }
 
   /** Vorigen Song anfordern (Rollback externer Skips). */
-  prev(): void {
-    this.send('prev')
+  prev(): boolean {
+    return this.send('prev')
   }
 
   /** An eine bestimmte Position springen (position_ms). */
-  seek(positionMs: number): void {
-    this.send('seek', { position_ms: Math.max(0, Math.round(positionMs)) })
+  seek(positionMs: number): boolean {
+    return this.send('seek', { position_ms: Math.max(0, Math.round(positionMs)) })
   }
 
   /** Konkreten Track spielen (Rollback-Fallback, falls prev abweicht). */
-  playUri(uri: string): void {
-    this.send('play', { uri })
+  playUri(uri: string): boolean {
+    return this.send('play', { uri })
   }
 
   /** Zuletzt abgeschlossenen History-Eintrag nach erfolgreichem Rollback korrigieren. */
@@ -297,8 +297,8 @@ export class SoloistBridge extends EventEmitter {
   }
 
   /** Fallback, falls „next“ vom Gerät ignoriert wurde. */
-  skipNext(): void {
-    this.send('skip_next')
+  skipNext(): boolean {
+    return this.send('skip_next')
   }
 
   private clearTimers(): void {
@@ -357,12 +357,14 @@ export class SoloistBridge extends EventEmitter {
     return Date.now() - this.lastEmitAt > 10000
   }
 
-  private send(command: string, fields: AnyRecord = {}): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+  private send(command: string, fields: AnyRecord = {}): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false
     try {
       this.ws.send(JSON.stringify({ type: 'command', command, ...fields }))
+      return true
     } catch {
       // ignore send errors; close handler will reconnect
+      return false
     }
   }
 
