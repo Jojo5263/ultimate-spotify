@@ -138,6 +138,36 @@ export function clampVisualHoldScale(value: number | undefined): number {
   return clampNumber(value, 0, 1, 1)
 }
 
+/**
+ * Empfohlene Beat-Einstellungen (per Button in den Einstellungen jederzeit
+ * wiederherstellbar): ein ruhiger, exakt getakteter Grundzustand –
+ * 1 Reaktion pro Beat, neutrale Geschwindigkeit, leicht erhöhte
+ * Empfindlichkeit/Bass für klare Kicks, kein Overshoot/Sättigung.
+ */
+export const RECOMMENDED_VISUAL_SETTINGS: Partial<Settings> = {
+  visualMode: 'mix',
+  visualStyle: 'concert',
+  visualFormation: 'stage',
+  visualIntensity: 1,
+  visualOffsetMs: 0,
+  visualDim: 45,
+  visualGentle: true,
+  visualReactionsPerBeat: 1,
+  visualSpeed: 1,
+  visualSensitivity: 1.2,
+  visualPunch: 1.2,
+  visualBassGain: 1.2,
+  visualMidGain: 1,
+  visualHighGain: 0.9,
+  visualFixedBpm: 0,
+  visualBeamScale: 1,
+  visualJumpScale: 1,
+  visualHoldScale: 1,
+  visualQuality: 'auto',
+  visualMaxFigures: 8,
+  visualColorSource: 'cover'
+}
+
 /** Zusätzliche Abdunklung für Lyrics-Kontrast im Konzert-Profil (Prozentpunkte). */
 export function concertDimBonus(settings: Pick<Settings, 'visualStyle' | 'visualReducedMotion'> | null | undefined): number {
   return isConcertProfile(settings) ? 12 : 0

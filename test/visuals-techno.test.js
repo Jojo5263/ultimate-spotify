@@ -220,6 +220,26 @@ describe('user variables: beat division & fixed tempo', () => {
   })
 })
 
+describe('recommended beat preset', () => {
+  test('preset is a sane, clamp-stable precise-beat configuration', async () => {
+    const cfg = await import('../src/renderer/src/visuals/config.ts')
+    const p = cfg.RECOMMENDED_VISUAL_SETTINGS
+    assert.equal(p.visualReactionsPerBeat, 1)
+    assert.equal(p.visualSpeed, 1)
+    assert.equal(p.visualOffsetMs, 0)
+    assert.equal(p.visualFixedBpm, 0)
+    assert.ok(p.visualSensitivity >= 1 && p.visualSensitivity <= 1.5)
+    // Alle numerischen Preset-Werte sind clamp-stabil (kein Drift beim Save).
+    assert.equal(cfg.clampReactionsPerBeat(p.visualReactionsPerBeat), p.visualReactionsPerBeat)
+    assert.equal(cfg.clampVisualSpeed(p.visualSpeed), p.visualSpeed)
+    assert.equal(cfg.clampVisualSensitivity(p.visualSensitivity), p.visualSensitivity)
+    assert.equal(cfg.clampVisualPunch(p.visualPunch), p.visualPunch)
+    assert.equal(cfg.clampVisualIntensity(p.visualIntensity), p.visualIntensity)
+    assert.equal(cfg.clampVisualOffsetMs(p.visualOffsetMs), p.visualOffsetMs)
+    assert.equal(cfg.clampBandGain(p.visualBassGain), p.visualBassGain)
+  })
+})
+
 describe('concert profile caps (config)', () => {
   test('concert lifts pulse cap and intensity; reduced motion still wins', () => {
     assert.equal(gentlePulseCap({ visualStyle: 'concert' }), 2.4)

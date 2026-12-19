@@ -14,6 +14,7 @@ import {
   clampVisualDim,
   clampVisualHoldScale,
   clampVisualIntensity,
+  RECOMMENDED_VISUAL_SETTINGS,
   clampVisualOffsetMs,
   clampVisualPunch,
   clampVisualSensitivity,
@@ -157,6 +158,7 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
   const [restarting, setRestarting] = useState(false)
   const [restartMsg, setRestartMsg] = useState('')
+  const [recommendedMsg, setRecommendedMsg] = useState<string | null>(null)
   const [systemReducedMotion] = useState(
     () =>
       typeof window !== 'undefined' &&
@@ -258,6 +260,17 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
       onClose()
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** Empfohlenes Beat-Preset sofort speichern (ein Klick) und im Entwurf spiegeln. */
+  const applyRecommendedVisuals = async (): Promise<void> => {
+    try {
+      await window.partyfy.setSettings({ ...RECOMMENDED_VISUAL_SETTINGS })
+      setDraft((d) => ({ ...d, ...RECOMMENDED_VISUAL_SETTINGS }))
+      setRecommendedMsg('Empfohlene Beat-Einstellungen aktiv.')
+    } catch {
+      setRecommendedMsg('Konnte nicht gespeichert werden.')
     }
   }
 
@@ -415,6 +428,16 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             <div className="sp-field-hint">
               Musiksynchrone Visuals im Karaoke-Modus (Taste <kbd>V</kbd> schaltet direkt um). Der Text bleibt dank
               Abdunklung immer gut lesbar.
+            </div>
+            <div className="sp-settings-row-actions">
+              <button
+                type="button"
+                className="sp-btn sp-btn--ghost"
+                onClick={() => void applyRecommendedVisuals()}
+              >
+                Empfohlene Beat-Einstellungen wiederherstellen
+              </button>
+              {recommendedMsg ? <span className="sp-field-hint">{recommendedMsg}</span> : null}
             </div>
             <label className="sp-checkbox-row">
               <input
