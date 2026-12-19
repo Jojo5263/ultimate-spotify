@@ -9,6 +9,7 @@ import {
   clampBeamScale,
   clampBeatDivision,
   clampFixedBpm,
+  clampReactionsPerBeat,
   clampJumpScale,
   clampVisualDim,
   clampVisualHoldScale,
@@ -234,7 +235,10 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
         visualOffsetMs: clampVisualOffsetMs(draft.visualOffsetMs),
         visualDim: clampVisualDim(draft.visualDim),
         visualMaxFigures: clampMaxFigures(draft.visualMaxFigures),
-        visualBeatDivision: clampBeatDivision(draft.visualBeatDivision),
+        visualReactionsPerBeat: clampReactionsPerBeat(
+          draft.visualReactionsPerBeat ??
+            (draft.visualBeatDivision ? 1 / clampBeatDivision(draft.visualBeatDivision) : undefined)
+        ),
         visualSpeed: clampVisualSpeed(draft.visualSpeed),
         visualSensitivity: clampVisualSensitivity(draft.visualSensitivity),
         visualPunch: clampVisualPunch(draft.visualPunch),
@@ -511,7 +515,7 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               <input
                 type="range"
                 min={0}
-                max={1.5}
+                max={2.5}
                 step={0.05}
                 value={clampVisualIntensity(draft.visualIntensity)}
                 onChange={(e) => update('visualIntensity', Number(e.target.value))}
@@ -519,32 +523,34 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               />
             </label>
 
-            <div style={{ marginTop: 10 }}>
-              <label>Takt-Reaktion</label>
-              <div className="sp-mode-toggle" role="radiogroup" aria-label="Takt-Reaktion">
-                {(
-                  [
-                    [1, 'Jeder Beat'],
-                    [2, 'Jeder 2. Beat'],
-                    [4, 'Nur Takt (1)']
-                  ] as Array<[number, string]>
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={clampBeatDivision(draft.visualBeatDivision) === value}
-                    className={clampBeatDivision(draft.visualBeatDivision) === value ? 'is-active' : ''}
-                    onClick={() => update('visualBeatDivision', value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <div className="sp-field-hint">
-                Wie oft die Visuals auf einen Takt reagieren: jeder Kick, nur Halbe oder nur der Downbeat am Taktanfang.
-              </div>
-            </div>
+            <label style={{ display: 'block', marginTop: 10 }}>
+              Reaktionen pro Beat · {clampReactionsPerBeat(draft.visualReactionsPerBeat).toFixed(2).replace(/\.?0+$/, '')}×
+              {' · '}
+              {clampReactionsPerBeat(draft.visualReactionsPerBeat) <= 0.25
+                ? 'Nur Takt (Downbeat)'
+                : clampReactionsPerBeat(draft.visualReactionsPerBeat) <= 0.5
+                  ? 'Jeder 2. Beat'
+                  : clampReactionsPerBeat(draft.visualReactionsPerBeat) < 1
+                    ? 'Fast jeder Beat'
+                    : clampReactionsPerBeat(draft.visualReactionsPerBeat) === 1
+                      ? 'Jeder Beat'
+                      : clampReactionsPerBeat(draft.visualReactionsPerBeat) < 4
+                        ? 'Auch Halbe (1/8)'
+                        : 'Auch Viertel (1/16)'}
+              <input
+                type="range"
+                min={0.25}
+                max={4}
+                step={0.25}
+                value={clampReactionsPerBeat(draft.visualReactionsPerBeat)}
+                onChange={(e) => update('visualReactionsPerBeat', Number(e.target.value))}
+                style={{ width: '100%' }}
+              />
+              <span className="sp-field-hint">
+                Frei einstellbar statt fest verdrahtet: 0,25× = nur Downbeat am Taktanfang, 1× = jeder Kick,
+                2×/4× = zusätzliche Impulse auf Halben/Vierteln (1/8, 1/16), aus der vorhergesagten Phase geplant.
+              </span>
+            </label>
 
             <div style={{ marginTop: 10 }}>
               <label>Tempo</label>
@@ -596,7 +602,7 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             </label>
             <label style={{ display: 'block', marginTop: 8 }}>
               Beat-Wucht · {clampVisualPunch(draft.visualPunch).toFixed(1)}×
-              <input type="range" min={0} max={2} step={0.1} value={clampVisualPunch(draft.visualPunch)} onChange={(e) => update('visualPunch', Number(e.target.value))} style={{ width: '100%' }} />
+              <input type="range" min={0} max={4} step={0.1} value={clampVisualPunch(draft.visualPunch)} onChange={(e) => update('visualPunch', Number(e.target.value))} style={{ width: '100%' }} />
             </label>
             <label style={{ display: 'block', marginTop: 8 }}>
               Bass-Reaktion · {clampBandGain(draft.visualBassGain).toFixed(1)}×

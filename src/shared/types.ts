@@ -156,8 +156,10 @@ export type Settings = {
   visualGentle?: boolean
   /** Stil-Profil: 'balanced' (Standard, sanft) oder 'concert' (Techno, wirklich flashy). */
   visualStyle?: VisualStyleProfile
-  /** Taktteilung der Reaktionen: 1 = jeder Beat, 2 = jeder 2. Beat, 4 = nur Downbeat (Takt). */
+  /** Taktteilung der Reaktionen: 1 = jeder Beat, 2 = jeder 2. Beat, 4 = nur Downbeat (Takt). @deprecated durch visualReactionsPerBeat ersetzt (wird nur noch zur Migration gelesen). */
   visualBeatDivision?: number
+  /** Reaktionen pro Beat 0.25–4 (0.25 = nur Takt, 1 = jeder Beat, 2 = 1/8, 4 = 1/16). */
+  visualReactionsPerBeat?: number
   /** Globale Animations-Geschwindigkeit (0.5–2, 1 = normal). */
   visualSpeed?: number
   /** Onset-Empfindlichkeit der Beat-Erkennung (0.5–2, 1 = normal). */

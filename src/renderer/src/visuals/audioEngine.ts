@@ -1,5 +1,5 @@
 import type { SustainFrameData } from '@shared/types'
-import { clamp01, clampVisualOffsetMs, clampBeatDivision, clampFixedBpm, clampVisualSensitivity } from './config.ts'
+import { clamp01, clampVisualOffsetMs, clampFixedBpm, clampReactionsPerBeat, clampVisualSensitivity } from './config.ts'
 
 /**
  * AudioReactiveEngine – UI-entkoppelte Analyse-Schicht über den 24
@@ -540,8 +540,11 @@ export class AudioReactiveEngine {
   private bpmSmooth: number | null = null
   private pendingBeats: Array<{ t: number; barBeat: number; impact: number; gated: boolean }> = []
 
-  // Nutzer-Variablen: Taktteilung, Empfindlichkeit, Fest-Tempo.
-  private beatDivision = 1
+  // Nutzer-Variablen: Reaktionen pro Beat, Empfindlichkeit, Fest-Tempo.
+  private reactionsPerBeat = 1
+  private gatedAcc = 0
+  private lastSubIdx = -1
+  private lastSubBeatCount = -1
   private sensitivity = 1
   private fixedBpm = 0
   private triggerCount = 0
@@ -590,9 +593,16 @@ export class AudioReactiveEngine {
     this.offsetMs = clampVisualOffsetMs(ms)
   }
 
-  /** Taktteilung: 1 = jeder Beat, 2 = jeder 2. Beat, 4 = nur Downbeat. */
-  setBeatDivision(division: number): void {
-    this.beatDivision = clampBeatDivision(division)
+  /**
+   * Reaktionen pro Beat (0.25–4): 0.25 = nur Downbeat, 1 = jeder Beat,
+   * 2 = Halbe/1/8, 4 = 1/16. Sub-Beat-Trigger (>1) werden aus der
+   * vorhergesagten Phase geplant, nicht auf Onsets gewartet.
+   */
+  setReactionsPerBeat(value: number): void {
+    this.reactionsPerBeat = clampReactionsPerBeat(value)
+    this.gatedAcc = 1 - this.reactionsPerBeat
+    this.lastSubIdx = -1
+    this.lastSubBeatCount = -1
   }
 
   /** Onset-Empfindlichkeit (0.5 = zurückhaltender, 2 = sehr reaktiv). */
@@ -641,6 +651,9 @@ export class AudioReactiveEngine {
     this.triggerCount = 0
     this.lastTriggerAt = -Infinity
     this.triggerDueAt = -Infinity
+    this.gatedAcc = 1 - this.reactionsPerBeat
+    this.lastSubIdx = -1
+    this.lastSubBeatCount = -1
     this.lastBeatDueAt = -Infinity
     this.phaseAnchorAt = -Infinity
     this.gatedAnchorAt = -Infinity
@@ -766,7 +779,16 @@ export class AudioReactiveEngine {
       }
     }
     const barBeat = this.barBeatCount % 4
-    const gated = this.barBeatCount % Math.max(1, this.beatDivision) === 0
+    // Fraktionale Taktteilung: Akkumulator feuert im Mittel `reactionsPerBeat`
+    // mal pro Beat (bei ≥1 feuert jeder Beat; der Rest kommt aus Sub-Triggern).
+    let gated: boolean
+    if (this.reactionsPerBeat >= 1) {
+      gated = true
+    } else {
+      this.gatedAcc += this.reactionsPerBeat
+      gated = this.gatedAcc >= 1 - 1e-9
+      if (gated) this.gatedAcc -= 1
+    }
     this.barBeatCount += 1
     this.lastBarBeat = barBeat
     this.lastImpact = clamp01(impact)
@@ -864,19 +886,21 @@ export class AudioReactiveEngine {
    * Confidence spiegelt, wie exakt die Beats auf dem vorhergesagten
    * Raster lagen.
    */
-  private advanceAnchors(dueAt: number, gated: boolean, periodMs: number): void {
-    if (this.phaseAnchorAt === -Infinity) {
-      this.phaseAnchorAt = dueAt
-      this.phaseConfidence = 0.35
-    } else {
-      const predicted = this.phaseAnchorAt + periodMs
-      const err = Math.max(-periodMs / 2, Math.min(periodMs / 2, dueAt - predicted))
-      this.phaseAnchorAt = predicted + err * 0.7
-      const confTarget = clamp01(1 - Math.abs(err) / (periodMs * 0.5))
-      this.phaseConfidence += (confTarget - this.phaseConfidence) * 0.35
+  private advanceAnchors(dueAt: number, gated: boolean, periodMs: number, isBeat: boolean): void {
+    if (isBeat) {
+      if (this.phaseAnchorAt === -Infinity) {
+        this.phaseAnchorAt = dueAt
+        this.phaseConfidence = 0.35
+      } else {
+        const predicted = this.phaseAnchorAt + periodMs
+        const err = Math.max(-periodMs / 2, Math.min(periodMs / 2, dueAt - predicted))
+        this.phaseAnchorAt = predicted + err * 0.7
+        const confTarget = clamp01(1 - Math.abs(err) / (periodMs * 0.5))
+        this.phaseConfidence += (confTarget - this.phaseConfidence) * 0.35
+      }
     }
     if (gated) {
-      const gatedPeriod = periodMs * Math.max(1, this.beatDivision)
+      const gatedPeriod = periodMs / Math.max(0.05, this.reactionsPerBeat)
       if (this.gatedAnchorAt === -Infinity) {
         this.gatedAnchorAt = dueAt
       } else {
@@ -934,7 +958,7 @@ export class AudioReactiveEngine {
       const due = this.pendingBeats.shift() as { t: number; barBeat: number; impact: number; gated: boolean }
       beat = true
       this.lastBeatDueAt = due.t
-      this.advanceAnchors(due.t, due.gated, periodMs)
+      this.advanceAnchors(due.t, due.gated, periodMs, true)
       if (due.barBeat === 0) {
         isDownbeat = true
         this.lastDownbeatAt = due.t
@@ -951,8 +975,33 @@ export class AudioReactiveEngine {
       const before = this.barBeatCount
       this.registerBeat(nowMs, false, 0.55, true)
       this.lastBeatDueAt = nowMs
-      this.advanceAnchors(nowMs, before % Math.max(1, this.beatDivision) === 0, periodMs)
+      // Ambient-Gating muss zum Akkumulator in registerBeat passen: der
+      // Register-Pfad hat gated bereits über `triggerCount` verbucht; hier
+      // nur den Anker nachführen (erster Beat zählt immer als gated).
+      const gatedCounted = this.triggerCount > 0 && this.triggerDueAt === nowMs
+      this.advanceAnchors(nowMs, gatedCounted, periodMs, true)
       isDownbeat = before % 4 === 0
+    }
+
+    // Sub-Beat-Trigger (>1 Reaktion pro Beat): aus der vorhergesagten Phase
+    // geplant – die Auslöser feuern an den Unterteilungs-Grenzen, ohne auf
+    // einen Onset zu warten (1/8, 1/16 …).
+    if (this.reactionsPerBeat > 1 && this.phaseAnchorAt !== -Infinity) {
+      const elapsedBeats = (nowMs - this.phaseAnchorAt) / periodMs
+      const idx = Math.floor(elapsedBeats * this.reactionsPerBeat)
+      if (this.lastSubBeatCount !== this.beatCount) {
+        this.lastSubBeatCount = this.beatCount
+        this.lastSubIdx = idx
+      } else if (idx > this.lastSubIdx) {
+        for (let k = this.lastSubIdx + 1; k <= idx; k += 1) {
+          const dueAt = this.phaseAnchorAt + (k * periodMs) / this.reactionsPerBeat
+          this.triggerCount += 1
+          this.lastTriggerAt = dueAt
+          this.triggerDueAt = dueAt
+          this.advanceAnchors(dueAt, true, periodMs, false)
+        }
+        this.lastSubIdx = idx
+      }
     }
 
     // Energie-Verläufe für Drop-/Breakdown-Erkennung: kurz (τ≈0,45 s)
@@ -998,15 +1047,14 @@ export class AudioReactiveEngine {
     const beatFloat =
       this.beatCount > 0 ? this.beatCount - 1 + smooth01(beatPhase / 0.35) : beatPhase
 
-    // Getaktete Phase über die Taktteilung hinweg (für TriggerFloat/Pulse).
-    const divisor = Math.max(1, this.beatDivision)
+    // Phase über die Reaktions-Unterteilung hinweg (für TriggerFloat/Pulse).
     let gatedPhase = beatPhase
     if (this.gatedAnchorAt !== -Infinity) {
       const elapsedBeats = (nowMs - this.gatedAnchorAt) / periodMs
-      gatedPhase = (elapsedBeats / divisor) % 1
+      gatedPhase = (elapsedBeats * this.reactionsPerBeat) % 1
     } else if (this.lastTriggerAt !== -Infinity) {
       const elapsedBeats = ((nowMs - this.lastTriggerAt) / 1000) * (bpmNow / 60)
-      gatedPhase = (elapsedBeats / divisor) % 1
+      gatedPhase = (elapsedBeats * this.reactionsPerBeat) % 1
     }
     const triggerFloat =
       this.triggerCount > 0 ? this.triggerCount - 1 + smooth01(gatedPhase / 0.35) : gatedPhase

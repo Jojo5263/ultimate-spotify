@@ -161,7 +161,7 @@ describe('visual config clamps', () => {
     assert.equal(clampVisualOffsetMs(-9999), -500)
     assert.equal(clampVisualOffsetMs(undefined), 0)
     assert.equal(clampVisualIntensity(undefined), 1)
-    assert.equal(clampVisualIntensity(9), 1.5)
+    assert.equal(clampVisualIntensity(9), 2.5)
     assert.equal(clampVisualIntensity(-1), 0)
     assert.equal(clampVisualDim(999), 80)
     assert.equal(clampVisualDim(undefined), 45)
@@ -171,11 +171,11 @@ describe('visual config clamps', () => {
   })
 
   test('flash protection and reduced motion caps', () => {
-    assert.equal(gentlePulseCap({ visualGentle: true }), 0.55)
-    assert.equal(gentlePulseCap({ visualGentle: false }), 1)
+    assert.equal(gentlePulseCap({ visualGentle: true }), 1.0)
+    assert.equal(gentlePulseCap({ visualGentle: false }), 1.6)
     assert.equal(gentlePulseCap({ visualReducedMotion: true }), 0.25)
     assert.equal(gentlePulseCap({ visualGentle: false, visualReducedMotion: true }), 0.25)
-    assert.equal(effectiveIntensity({ visualIntensity: 1.5, visualGentle: true }), 1)
+    assert.equal(effectiveIntensity({ visualIntensity: 1.5, visualGentle: true }), 1.5)
     assert.equal(effectiveIntensity({ visualIntensity: 1.5, visualGentle: false }), 1.5)
     assert.ok(effectiveIntensity({ visualIntensity: 1.5, visualReducedMotion: true }) <= 0.45)
   })

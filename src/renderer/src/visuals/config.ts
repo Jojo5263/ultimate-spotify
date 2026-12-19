@@ -19,9 +19,9 @@ export function clampNumber(value: number | undefined, min: number, max: number,
   return Math.max(min, Math.min(max, value))
 }
 
-/** Reaktionsstärke 0..1.5 (Standard 1). */
+/** Reaktionsstärke 0..2.5 (Standard 1). */
 export function clampVisualIntensity(value: number | undefined): number {
-  return clampNumber(value, 0, 1.5, 1)
+  return clampNumber(value, 0, 2.5, 1)
 }
 
 /** Sync-Offset -500..+500 ms (Standard 0). */
@@ -61,9 +61,9 @@ export function effectiveIntensity(settings: Pick<Settings, 'visualIntensity' | 
   }
   if (settings?.visualStyle === 'concert') {
     // Wirklich flashy: Sanfte-Deckel entfällt, Intensität wird angehoben.
-    return Math.min(2.2, v * 1.45)
+    return Math.min(3.5, v * 1.45)
   }
-  if (settings?.visualGentle !== false) v = Math.min(v, 1)
+  if (settings?.visualGentle !== false) v = Math.min(v, 1.6)
   return v
 }
 
@@ -74,9 +74,9 @@ export function effectiveIntensity(settings: Pick<Settings, 'visualIntensity' | 
  */
 export function gentlePulseCap(settings: Pick<Settings, 'visualGentle' | 'visualReducedMotion' | 'visualStyle'> | null | undefined): number {
   if (settings?.visualReducedMotion) return 0.25
-  if (settings?.visualStyle === 'concert') return 1.6
-  if (settings?.visualGentle !== false) return 0.55
-  return 1
+  if (settings?.visualStyle === 'concert') return 2.4
+  if (settings?.visualGentle !== false) return 1.0
+  return 1.6
 }
 
 /** Ist das Techno-Konzert-Profil aktiv (Reduced Motion hat Vorrang)? */
@@ -102,9 +102,14 @@ export function clampVisualSensitivity(value: number | undefined): number {
   return clampNumber(value, 0.5, 2, 1)
 }
 
-/** Beat-Wucht 0–2 (Standard 1). */
+/** Beat-Wucht 0–4 (Standard 1) – keine harte Obergrenze mehr im üblichen Bereich. */
 export function clampVisualPunch(value: number | undefined): number {
-  return clampNumber(value, 0, 2, 1)
+  return clampNumber(value, 0, 4, 1)
+}
+
+/** Reaktionen pro Beat 0.25–4 (Standard 1 = jeder Beat). */
+export function clampReactionsPerBeat(value: number | undefined): number {
+  return clampNumber(value, 0.25, 4, 1)
 }
 
 /** Band-Verstärkung (Bass/Mitten/Höhen) 0–2 (Standard 1). */

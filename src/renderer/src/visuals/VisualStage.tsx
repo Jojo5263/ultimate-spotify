@@ -10,6 +10,7 @@ import {
   clampBeamScale,
   clampBeatDivision,
   clampFixedBpm,
+  clampReactionsPerBeat,
   clampJumpScale,
   clampMaxFigures,
   clampVisualDim,
@@ -280,7 +281,11 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       }
 
       engine.setOffsetMs(clampVisualOffsetMs(st.visualOffsetMs))
-      engine.setBeatDivision(clampBeatDivision(st.visualBeatDivision))
+      engine.setReactionsPerBeat(
+        st.visualReactionsPerBeat !== undefined
+          ? clampReactionsPerBeat(st.visualReactionsPerBeat)
+          : 1 / clampBeatDivision(st.visualBeatDivision)
+      )
       engine.setSensitivity(clampVisualSensitivity(st.visualSensitivity))
       engine.setFixedBpm(clampFixedBpm(st.visualFixedBpm))
 

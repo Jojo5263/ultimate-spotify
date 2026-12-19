@@ -409,7 +409,9 @@ export class FractalScene implements VisualScene {
     if (u.uMid) gl.uniform1f(u.uMid, clamp01(this.smoothMid))
     if (u.uHigh) gl.uniform1f(u.uHigh, clamp01(this.smoothHigh))
     if (u.uEnergy) gl.uniform1f(u.uEnergy, clamp01(this.smoothEnergy))
-    if (u.uBeat) gl.uniform1f(u.uBeat, clamp01((audio.triggerPulse ?? audio.beatPulse) * fx.pulseCap * (fx.punchScale ?? 1)))
+    // uBeat bewusst nicht auf 1 geklemmt: Punch/Puls-Deckel hebt der Nutzer
+    // per Slider (Beat-Wucht/Profil) selbst auf – Werte >1 verstärken Zoom/Glow.
+    if (u.uBeat) gl.uniform1f(u.uBeat, Math.max(0, (audio.triggerPulse ?? audio.beatPulse) * fx.pulseCap * (fx.punchScale ?? 1)))
     if (u.uPreset) gl.uniform1f(u.uPreset, PRESET_INDEX[this.preset])
     if (u.uDim) gl.uniform1f(u.uDim, this.dim)
     if (u.uFlashCap) gl.uniform1f(u.uFlashCap, fx.pulseCap)

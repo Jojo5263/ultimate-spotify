@@ -144,7 +144,7 @@ describe('AutoDirector concert behaviour', () => {
 describe('user variables: beat division & fixed tempo', () => {
   test('division 2 fires triggers only on every second beat', () => {
     const engine = new AudioReactiveEngine()
-    engine.setBeatDivision(2)
+    engine.setReactionsPerBeat(0.5)
     engine.pushFrame(LOW(), 0.05, 0)
     const triggers = []
     let stateAfterSecond = null
@@ -163,7 +163,7 @@ describe('user variables: beat division & fixed tempo', () => {
 
   test('division 4 fires only on downbeats', () => {
     const engine = new AudioReactiveEngine()
-    engine.setBeatDivision(4)
+    engine.setReactionsPerBeat(0.25)
     engine.pushFrame(LOW(), 0.05, 0)
     const triggers = []
     for (const t of [1000, 1500, 2000, 2500, 3000]) {
@@ -172,6 +172,22 @@ describe('user variables: beat division & fixed tempo', () => {
       triggers.push(engine.update(t + 10).triggerCount)
     }
     assert.deepEqual(triggers, [1, 1, 1, 1, 2])
+  })
+
+  test('reactionsPerBeat 2 emits predicted sub-beat triggers between beats', () => {
+    const engine = new AudioReactiveEngine()
+    engine.setReactionsPerBeat(2)
+    engine.pushFrame(LOW(), 0.05, 0)
+    // Zwei echte Beats (500-ms-Raster) etablieren den Phasenanker.
+    for (let f = 550; f < 1000; f += 50) engine.pushFrame(LOW(), 0.05, f)
+    engine.pushFrame(SPIKE(), 0.5, 1000)
+    assert.equal(engine.update(1010).triggerCount, 1)
+    for (let f = 1050; f < 1500; f += 50) engine.pushFrame(LOW(), 0.05, f)
+    engine.pushFrame(SPIKE(), 0.5, 1500)
+    assert.equal(engine.update(1510).triggerCount, 2)
+    // Ohne weiteren Onset: Sub-Trigger bei 1750 (Halbe) und 2000 (nächster Beat).
+    assert.equal(engine.update(1800).triggerCount, 3)
+    assert.equal(engine.update(2100).triggerCount, 4)
   })
 
   test('fixed BPM drives phase and reported bpm without any frames', () => {
@@ -206,13 +222,13 @@ describe('user variables: beat division & fixed tempo', () => {
 
 describe('concert profile caps (config)', () => {
   test('concert lifts pulse cap and intensity; reduced motion still wins', () => {
-    assert.equal(gentlePulseCap({ visualStyle: 'concert' }), 1.6)
+    assert.equal(gentlePulseCap({ visualStyle: 'concert' }), 2.4)
     assert.equal(gentlePulseCap({ visualStyle: 'concert', visualReducedMotion: true }), 0.25)
-    assert.equal(gentlePulseCap({ visualStyle: 'balanced', visualGentle: true }), 0.55)
+    assert.equal(gentlePulseCap({ visualStyle: 'balanced', visualGentle: true }), 1.0)
 
     assert.ok(Math.abs(effectiveIntensity({ visualIntensity: 1, visualStyle: 'concert' }) - 1.45) < 1e-9)
     assert.ok(effectiveIntensity({ visualIntensity: 1.5, visualStyle: 'concert', visualReducedMotion: true }) <= 0.45)
-    assert.equal(effectiveIntensity({ visualIntensity: 1.5, visualStyle: 'balanced', visualGentle: true }), 1)
+    assert.equal(effectiveIntensity({ visualIntensity: 1.5, visualStyle: 'balanced', visualGentle: true }), 1.5)
 
     assert.equal(isConcertProfile({ visualStyle: 'concert' }), true)
     assert.equal(isConcertProfile({ visualStyle: 'concert', visualReducedMotion: true }), false)

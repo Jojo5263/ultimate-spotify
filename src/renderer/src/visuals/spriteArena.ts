@@ -418,10 +418,12 @@ export class SpriteArena implements VisualScene {
     for (const inst of list) {
       const fig = inst.figure
       const { w: fw, h: fh } = this.figureSize(fig, fx, list.length)
-      const pop = 1 + inst.scalePop * 0.14 * fx.pulseCap
+      const pop = 1 + Math.min(1.6, inst.scalePop) * 0.14 * fx.pulseCap
       const squashX = 1 / Math.max(0.6, inst.squashY)
       const flip = (fig.flipX ? -1 : 1) * (inst.mirrorFlip ? -1 : 1)
-      const scaleX = flip * squashX * pop
+      // Finale Deformation sanity-klemmen (Pop × Squash darf nicht ausarten),
+      // die eigentliche Reaktionsstärke (Sprung/Zoom) bleibt unbegrenzt per Slider.
+      const scaleX = Math.max(-1.6, Math.min(1.6, flip * squashX * pop))
       // Gehaltener Ton: Figuren schweben statt zu hüpfen – Aufstieg mit der
       // Tonhöhe, dezente Streckung, feines Vibrato-Wackeln. Reiner
       // Render-Offset: Die Sprung-Physik (Echtzeit-Uhr) bleibt unberührt,
@@ -433,7 +435,7 @@ export class SpriteArena implements VisualScene {
       )
       const liftPx = holdLiftAmt * fh * (0.25 + 0.55 * clamp01(audio.holdPitchNorm ?? 0)) * fig.jumpStrength
       const wobble = Math.sin(this.time * 34 + inst.phase * 6.28) * 2.5 * clamp01(audio.holdVibrato ?? 0) * holdLiftAmt
-      const scaleY = inst.squashY * pop * (1 + 0.1 * holdLiftAmt)
+      const scaleY = Math.max(0.45, Math.min(1.5, inst.squashY * pop * (1 + 0.1 * holdLiftAmt)))
       const bob = fig.motionStyle === 'float' ? Math.sin(this.time * 1.3 + inst.phase * 6.28) * fh * 0.04 : 0
       // Auf der Bühne steht die Figur mit den „Füßen“ auf der Linie (Anker = Mitte → hochsetzen).
       const groundOffset =

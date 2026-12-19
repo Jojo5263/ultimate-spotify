@@ -50,7 +50,7 @@ const DEFAULT_SETTINGS: Settings = {
   visualDim: 45,
   visualGentle: true,
   visualStyle: 'balanced',
-  visualBeatDivision: 1,
+  visualReactionsPerBeat: 1,
   visualSpeed: 1,
   visualSensitivity: 1,
   visualPunch: 1,
