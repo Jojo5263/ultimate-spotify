@@ -494,7 +494,10 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
                   ['stage', 'Bühne'],
                   ['orbit', 'Kreis'],
                   ['weightless', 'Schwerelos'],
-                  ['mirror', 'Spiegel-Duo']
+                  ['mirror', 'Spiegel-Duo'],
+                  ['screensaver', 'Bildschirmschoner'],
+                  ['perimeter', 'Randflug'],
+                  ['flyby', 'Vorbeiflug']
                 ] as Array<[VisualFormation, string]>
               ).map(([value, label]) => (
                 <button
@@ -769,18 +772,6 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
                 </span>
               </span>
             </label>
-            <label className="sp-checkbox-row">
-              <input
-                type="checkbox"
-                checked={draft.visualUseBuiltins ?? true}
-                onChange={(e) => update('visualUseBuiltins', e.target.checked)}
-              />
-              <span>
-                <b>Eingebaute Figuren</b>
-                <span className="sp-field-hint">Geister, Sterne &amp; Co. tanzen mit, bis eigene Bilder aktiv sind.</span>
-              </span>
-            </label>
-
             <FigureManager
               activeSet={draft.visualFigureSet ?? ''}
               onActiveSetChange={(set) => update('visualFigureSet', set)}

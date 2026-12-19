@@ -2622,6 +2622,8 @@ kbd {
 /* Segmented Toggle (z. B. Karaoke-Modus in den Einstellungen) */
 .sp-mode-toggle {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 4px;
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.1);

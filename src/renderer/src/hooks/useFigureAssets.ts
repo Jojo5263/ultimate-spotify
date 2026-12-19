@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Settings } from '@shared/types'
-import { BUILTIN_FIGURES } from '../visuals/builtinFigures'
 import {
   getFigureManager,
   type StoredFigure
-} from '../visuals/customAssets'
+} from '../visuals/customAssets.ts'
 import type { ResolvedFigure } from '../visuals/scenes'
 
 /**
@@ -23,26 +21,6 @@ export function notifyFiguresChanged(): void {
   } catch {
     // kein Window (Tests) – egal
   }
-}
-
-const BUILTIN_RESOLVED: ResolvedFigure[] = BUILTIN_FIGURES.map((def, index) => ({
-  id: `builtin:${def.id}`,
-  kind: 'builtin',
-  builtinId: def.id,
-  animated: false,
-  width: 100,
-  height: 100,
-  name: def.name,
-  scale: 1,
-  motionStyle: (['bounce', 'sway', 'bounce', 'sway', 'bounce', 'pulse', 'sway', 'bounce'] as const)[index % 8],
-  jumpStrength: 1,
-  flipX: false,
-  mask: 'original',
-  paletteSlot: def.slot
-}))
-
-export function builtinFigures(): ResolvedFigure[] {
-  return BUILTIN_RESOLVED
 }
 
 function loadBitmap(url: string): Promise<HTMLImageElement | null> {
@@ -80,7 +58,6 @@ export function useCustomFigures(activeSet: string): { figures: ResolvedFigure[]
           if (fig.animated) {
             resolved.push({
               id: fig.id,
-              kind: 'custom',
               animatedUrl: url,
               animated: true,
               width: fig.width,
@@ -90,15 +67,13 @@ export function useCustomFigures(activeSet: string): { figures: ResolvedFigure[]
               motionStyle: fig.motionStyle,
               jumpStrength: fig.jumpStrength,
               flipX: fig.flipX,
-              mask: fig.mask,
-              paletteSlot: 0
+              mask: fig.mask
             })
           } else {
             const img = await loadBitmap(url)
             if (!alive) return
             resolved.push({
               id: fig.id,
-              kind: 'custom',
               img,
               animated: false,
               width: fig.width,
@@ -108,15 +83,14 @@ export function useCustomFigures(activeSet: string): { figures: ResolvedFigure[]
               motionStyle: fig.motionStyle,
               jumpStrength: fig.jumpStrength,
               flipX: fig.flipX,
-              mask: fig.mask,
-              paletteSlot: 0
+              mask: fig.mask
             })
           }
         }
         if (!alive) return
         setFigures(resolved)
       } catch {
-        // Manager/IDB nicht verfügbar: eingebaute Figuren laufen weiter.
+        // Manager/IDB nicht verfügbar: die Arena bleibt ohne Figuren.
       }
     }
 
@@ -139,16 +113,8 @@ export function useCustomFigures(activeSet: string): { figures: ResolvedFigure[]
   return { figures, stored }
 }
 
-/** Figurenliste für die Arena: eigene zuerst, Eingebaute füllen bis zum Limit auf. */
-export function mergeFigures(
-  customs: ResolvedFigure[],
-  settings: Pick<Settings, 'visualMaxFigures' | 'visualUseBuiltins'> | null | undefined,
-  maxFigures: number
-): ResolvedFigure[] {
+/** Figurenliste für die Arena: ausschließlich eigene Figuren, bis zum Limit. */
+export function mergeFigures(customs: ResolvedFigure[], maxFigures: number): ResolvedFigure[] {
   const limit = Math.max(1, maxFigures)
-  const picked = customs.slice(0, limit)
-  if (settings?.visualUseBuiltins !== false && picked.length < limit) {
-    picked.push(...BUILTIN_RESOLVED.slice(0, limit - picked.length))
-  }
-  return picked
+  return customs.slice(0, limit)
 }

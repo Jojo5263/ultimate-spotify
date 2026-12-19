@@ -373,7 +373,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         beamScale: clampBeamScale(st.visualBeamScale),
         holdScale: clampVisualHoldScale(st.visualHoldScale),
         formation: st.visualFormation ?? 'stage',
-        figures: mergeFigures(live.customFigures, st, clampMaxFigures(st.visualMaxFigures)),
+        figures: mergeFigures(live.customFigures, clampMaxFigures(st.visualMaxFigures)),
         maxFigures: clampMaxFigures(st.visualMaxFigures),
         viewport: { width: cssW, height: cssH }
       }

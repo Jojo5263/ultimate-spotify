@@ -75,7 +75,14 @@ export type KaraokeMode = 'precise' | 'line'
 export type VisualMode = 'off' | 'fractal' | 'figures' | 'mix' | 'auto'
 
 /** Aufstellung der Figuren im Karaoke-Bild. */
-export type VisualFormation = 'stage' | 'orbit' | 'weightless' | 'mirror'
+export type VisualFormation =
+  | 'stage'
+  | 'orbit'
+  | 'weightless'
+  | 'mirror'
+  | 'screensaver'
+  | 'perimeter'
+  | 'flyby'
 
 /** Render-Qualitätsstufe der Visuals (Auto = FPS-adaptiv). */
 export type VisualQuality = 'auto' | 'low' | 'medium' | 'high'
@@ -186,8 +193,6 @@ export type Settings = {
   visualPresetPalette?: string
   /** Maximal gleichzeitige Figuren (1..12). */
   visualMaxFigures?: number
-  /** Eingebaute Platzhalter-Figuren mit anzeigen, bis eigene Bilder vorliegen. */
-  visualUseBuiltins?: boolean
   /** Ruhige Bewegung (wie prefers-reduced-motion); undefined = Systemeinstellung. */
   visualReducedMotion?: boolean
   /** Aktives Figuren-Set ('' = alle Sets). */

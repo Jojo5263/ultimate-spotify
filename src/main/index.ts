@@ -64,7 +64,6 @@ const DEFAULT_SETTINGS: Settings = {
   visualColorSource: 'cover',
   visualPresetPalette: 'neon',
   visualMaxFigures: 8,
-  visualUseBuiltins: true,
   visualReducedMotion: undefined,
   visualFigureSet: '',
   mainLyricsEnabled: true,

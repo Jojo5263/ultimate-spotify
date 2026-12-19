@@ -463,7 +463,7 @@ export function FigureManager({ activeSet, onActiveSetChange }: Props): React.JS
         <div className="sp-field-hint">Figuren werden geladen …</div>
       ) : figures.length === 0 ? (
         <div className="sp-field-hint">
-          Noch keine eigenen Figuren – es tanzen die eingebauten Platzhalter. Lade ein Bild hoch, z. B. ein animiertes GIF.
+          Noch keine eigenen Figuren – es gibt keine eingebauten Platzhalter mehr. Lade ein Bild hoch, z. B. ein animiertes GIF, dann erscheinen sie in der gewählten Formation.
         </div>
       ) : (
         <div className="sp-figmgr-grid">

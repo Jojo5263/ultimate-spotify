@@ -23,9 +23,6 @@ export type SceneContext = {
 
 export type ResolvedFigure = {
   id: string
-  kind: 'builtin' | 'custom'
-  /** Nur bei kind='builtin': Zeichenfunktion in builtinFigures.ts. */
-  builtinId?: string
   /** Nur bei statischen Custom-Bildern: geladenes Bitmap. */
   img?: HTMLImageElement | null
   /** Nur bei animierten GIF/WebP: Object-URL für das animierte <img>. */
@@ -39,8 +36,6 @@ export type ResolvedFigure = {
   jumpStrength: number
   flipX: boolean
   mask: FigureMask
-  /** Paletten-Slot der Eingebauten (0 primary, 1 secondary, 2 accent). */
-  paletteSlot: 0 | 1 | 2
 }
 
 export type SceneFx = {

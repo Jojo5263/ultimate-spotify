@@ -1,7 +1,6 @@
 import type { AudioState } from './audioEngine'
-import { drawBuiltinFigure } from './builtinFigures'
-import { clamp01 } from './config'
-import { cssColor } from './palette'
+import { clamp01 } from './config.ts'
+import { cssColor } from './palette.ts'
 import type { ResolvedFigure, SceneContext, SceneFx, VisualScene } from './scenes'
 
 /**
@@ -10,9 +9,11 @@ import type { ResolvedFigure, SceneContext, SceneFx, VisualScene } from './scene
  * Physik pro Figur: Sprung-Impuls bei Beats (mit Phasen-Staffelung),
  * Schwerkraft, Squash & Stretch (Feder), seitliches Wippen auf Mitten,
  * Rotation/Scale-Pop auf Höhen, Schatten/Glow in der Cover-Farbe.
- * Bewegungsstile (Hüpfen/Wippen/Schweben/Pulsieren/Drehen) und vier
- * Formationen (Bühne, Orbit, Schwerelos, Spiegel-Duo) kommen aus der
- * Konfiguration der jeweiligen Figur bzw. der Szene.
+ * Bewegungsstile (Hüpfen/Wippen/Schweben/Pulsieren/Drehen) und die
+ * Formationen (Bühne, Orbit, Schwerelos, Spiegel-Duo, Bildschirmschoner,
+ * Randflug, Vorbeiflug) kommen aus der Konfiguration der jeweiligen
+ * Figur bzw. der Szene. Gezeichnet werden ausschließlich eigene,
+ * hochgeladene Figuren (statisch per Canvas, animierte GIFs per <img>).
  *
  * Animierte GIF-/WebP-Figuren laufen als echte, browser-animierte
  * <img>-Elemente im Animated-Layer (das GIF bewegt sich selbst), die
@@ -39,6 +40,10 @@ type Instance = {
   anchorX: number
   anchorY: number
   mirrorFlip: boolean
+  /** Basis-Fluggeschwindigkeit (Bildschirmschoner), px/s. */
+  speedBase: number
+  /** Flug-Lehne aus der Bewegungsrichtung (Anzeige-Rotation). */
+  lean: number
 }
 
 type Particle = {
@@ -60,6 +65,67 @@ function hashCode(text: string): number {
     h = Math.imul(h, 16777619)
   }
   return Math.abs(h)
+}
+
+/**
+ * Ein Bounce-Schritt für die Bildschirmschoner-Formation: Position mit
+ * Velocity integrieren und an den Rändern reflektieren. Pure Funktion.
+ */
+export function bounceStep(
+  pos: { x: number; y: number },
+  vel: { x: number; y: number },
+  dtSec: number,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number }
+): { pos: { x: number; y: number }; vel: { x: number; y: number }; hitX: boolean; hitY: boolean } {
+  let { x, y } = pos
+  let { x: vx, y: vy } = vel
+  let hitX = false
+  let hitY = false
+  x += vx * dtSec
+  y += vy * dtSec
+  if (x < bounds.minX) {
+    x = bounds.minX
+    vx = Math.abs(vx)
+    hitX = true
+  } else if (x > bounds.maxX) {
+    x = bounds.maxX
+    vx = -Math.abs(vx)
+    hitX = true
+  }
+  if (y < bounds.minY) {
+    y = bounds.minY
+    vy = Math.abs(vy)
+    hitY = true
+  } else if (y > bounds.maxY) {
+    y = bounds.maxY
+    vy = -Math.abs(vy)
+    hitY = true
+  }
+  return { pos: { x, y }, vel: { x: vx, y: vy }, hitX, hitY }
+}
+
+/**
+ * Punkt auf der abgerundeten Rechteck-Bahn (Randflug) bei Umlauf-Anteil
+ * `u` (0..1, startet oben links, läuft im Uhrzeigersinn). Pure Funktion.
+ */
+export function perimeterPoint(
+  u: number,
+  width: number,
+  height: number,
+  inset: number
+): { x: number; y: number; angle: number } {
+  const x0 = inset
+  const y0 = inset
+  const x1 = Math.max(x0 + 1, width - inset)
+  const y1 = Math.max(y0 + 1, height - inset)
+  const rw = x1 - x0
+  const rh = y1 - y0
+  const per = 2 * (rw + rh)
+  const d = (((u % 1) + 1) % 1) * per
+  if (d < rw) return { x: x0 + d, y: y0, angle: 0 }
+  if (d < rw + rh) return { x: x1, y: y0 + (d - rw), angle: Math.PI / 2 }
+  if (d < 2 * rw + rh) return { x: x1 - (d - rw - rh), y: y1, angle: Math.PI }
+  return { x: x0, y: y1 - (d - 2 * rw - rh), angle: -Math.PI / 2 }
 }
 
 function seeded(text: string): { a: number; b: number; phase: number } {
@@ -137,7 +203,9 @@ export class SpriteArena implements VisualScene {
           jumpAt: -1,
           anchorX: 0,
           anchorY: 0,
-          mirrorFlip: false
+          mirrorFlip: false,
+          speedBase: 0,
+          lean: 0
         }
         this.instances.set(figure.id, inst)
       }
@@ -210,6 +278,11 @@ export class SpriteArena implements VisualScene {
           if (inst.figure.motionStyle === 'sway' || inst.figure.motionStyle === 'float') continue
           inst.jumpAt = fx.concert ? pt : pt + inst.phase * 0.16
           if (fx.concert && inst.figure.motionStyle === 'bounce') inst.scalePop = Math.max(1, fx.punchScale ?? 1)
+          // Bildschirmschoner: Tempo-Stoß auf den Trigger (normalisiert sich danach wieder).
+          if (fx.formation === 'screensaver') {
+            inst.vx *= 1.12
+            inst.vy *= 1.12
+          }
         }
       }
     }
@@ -257,6 +330,7 @@ export class SpriteArena implements VisualScene {
       // --- Ziel-Anker je Formation ---
       let ax = w / 2
       let ay = groundY
+      inst.lean = 0
       if (fx.formation === 'stage' || fx.formation === 'mirror') {
         if (fx.formation === 'stage') {
           const pad = 0.07
@@ -277,6 +351,22 @@ export class SpriteArena implements VisualScene {
         const radius = Math.min(w, h) * (0.3 + 0.045 * Math.sin(t * 0.7 + inst.phase * 6.28)) * (1 + (audio.triggerPulse ?? audio.beatPulse) * fx.pulseCap * 0.07)
         ax = w / 2 + Math.cos(angle) * radius * 1.25
         ay = h * 0.54 + Math.sin(angle) * radius
+      } else if (fx.formation === 'screensaver') {
+        // Freier Flug mit Zusammenstoß-Reflexion (eigene Physik unten);
+        // Anker = aktuelle Position (kein Feder-Ziel).
+        ax = inst.x
+        ay = inst.y
+        inst.lean = Math.sin(Math.atan2(inst.vy, inst.vx)) * 0.3
+      } else if (fx.formation === 'perimeter') {
+        const u =
+          (inst.phase + t * (0.015 + 0.02 * audio.mid + 0.015 * audio.bass) * (reduced ? 0.4 : 1)) % 1
+        const pt = perimeterPoint(u, w, h, Math.min(w, h) * 0.1)
+        ax = pt.x
+        ay = pt.y
+        inst.lean = Math.sin(pt.angle) * 0.3
+      } else if (fx.formation === 'flyby') {
+        ax = inst.x
+        ay = h * (0.18 + inst.randB * 0.6)
       } else {
         // weightless: Pseudo-Zufallsanker + langsame Driftfelder
         ax = w * (0.1 + inst.randA * 0.8) + Math.sin(t * (0.3 + inst.randB * 0.3) + inst.phase * 9) * w * 0.015
@@ -312,7 +402,46 @@ export class SpriteArena implements VisualScene {
         }
       }
 
-      if ((fx.formation === 'stage' || fx.formation === 'mirror') && hasJumpStyles) {
+      if (fx.formation === 'screensaver') {
+        const sz = this.figureSize(fig, fx, n)
+        if (inst.speedBase === 0) {
+          inst.speedBase = Math.min(w, h) * (0.13 + inst.randB * 0.17)
+          const ang = inst.phase * Math.PI * 2
+          inst.vx = Math.cos(ang) * inst.speedBase
+          inst.vy = Math.sin(ang) * inst.speedBase * 0.7
+          inst.x = w * (0.15 + inst.randA * 0.7)
+          inst.y = h * (0.15 + inst.randB * 0.7)
+        }
+        // Tempo Richtung Zielwert ziehen (Bass treibt, Reduced Motion bremst).
+        const targetSpeed = inst.speedBase * (reduced ? 0.35 : 1) * (0.8 + 0.45 * audio.bass)
+        const curSpeed = Math.hypot(inst.vx, inst.vy)
+        if (curSpeed > 0.01) {
+          const k = targetSpeed / curSpeed
+          const mix = 1 - Math.exp(-dtRaw * 1.5)
+          inst.vx += (inst.vx * k - inst.vx) * mix
+          inst.vy += (inst.vy * k - inst.vy) * mix
+        }
+        const stepped = bounceStep({ x: inst.x, y: inst.y }, { x: inst.vx, y: inst.vy }, dtRaw, {
+          minX: sz.w * 0.3,
+          maxX: w - sz.w * 0.3,
+          minY: sz.h * 0.3,
+          maxY: h - sz.h * 0.3
+        })
+        inst.x = stepped.pos.x
+        inst.y = stepped.pos.y
+        inst.vx = stepped.vel.x
+        inst.vy = stepped.vel.y
+        if (stepped.hitX || stepped.hitY) inst.scalePop = Math.max(inst.scalePop, 0.5)
+      } else if (fx.formation === 'flyby') {
+        const sz = this.figureSize(fig, fx, n)
+        const dir = inst.randB > 0.5 ? 1 : -1
+        const spd = w * (0.3 + 0.35 * inst.randA) * (reduced ? 0.35 : 1) * (0.7 + 0.5 * audio.energy)
+        inst.x += dir * spd * dtRaw
+        if (dir > 0 && inst.x > w + sz.w * 0.6) inst.x = -sz.w * 0.6
+        if (dir < 0 && inst.x < -sz.w * 0.6) inst.x = w + sz.w * 0.6
+        inst.y = h * (0.18 + inst.randB * 0.6) + Math.sin(t * (0.9 + inst.randA) + inst.phase * 6.28) * h * 0.03
+        inst.mirrorFlip = dir < 0
+      } else if ((fx.formation === 'stage' || fx.formation === 'mirror') && hasJumpStyles) {
         if (!inst.grounded) {
           // Echtzeit-Physik: Sprungdauer bleibt beat-getaktet, unabhängig von Speed.
           inst.vy += gravity * dtRaw
@@ -356,6 +485,7 @@ export class SpriteArena implements VisualScene {
       displayRot += Math.sin(t * 2.2 + inst.phase * 6.28) * 0.05 * (0.4 + audio.mid)
       displayRot += Math.sin(t * 3.1 + inst.phase * 4) * 0.03 * audio.high * fx.pulseCap
       if (fx.formation === 'orbit') displayRot += Math.sin(t * 0.8 + inst.phase * 6.28) * 0.12
+      displayRot += inst.lean
       if (fig.motionStyle === 'spin') {
         displayRot += Math.sin(t * 1.4 + inst.phase * 6.28) * 0.35 * (inst.grounded ? 0.3 : 1)
       }
@@ -483,12 +613,7 @@ export class SpriteArena implements VisualScene {
         ctx.shadowBlur =
           holdLiftAmt > 0.25 ? Math.min(36, fw * (0.12 + 0.2 * holdLiftAmt)) : Math.min(30, fw * 0.14)
       }
-      if (fig.kind === 'builtin' && fig.builtinId) {
-        const colors = [fx.palette.primary, fx.palette.secondary, fx.palette.accent]
-        const main = colors[fig.paletteSlot] ?? fx.palette.primary
-        const accent = colors[(fig.paletteSlot + 1) % 3]
-        drawBuiltinFigure(ctx, fig.builtinId, main, accent, Math.min(fw, fh), this.time)
-      } else if (fig.img && fig.img.naturalWidth > 0) {
+      if (fig.img && fig.img.naturalWidth > 0) {
         if (fig.mask !== 'original') {
           ctx.beginPath()
           if (fig.mask === 'circle') {
