@@ -43,6 +43,7 @@ export abstract class GlShaderScene implements VisualScene {
   protected readonly config: GlSceneConfig
 
   private canvas: HTMLCanvasElement | null = null
+  private ownCanvas = false
   private coverCanvas: HTMLCanvasElement | null = null
   private gl: Gl | null = null
   private program: WebGLProgram | null = null
@@ -84,8 +85,24 @@ export abstract class GlShaderScene implements VisualScene {
   protected abstract buildUniforms(audio: AudioState, fx: SceneFx, timeS: number): Record<string, UniformValue>
 
   init(ctx: SceneContext): void {
-    this.canvas = ctx.figuresCanvas
     this.coverCanvas = ctx.coverCanvas ?? null
+    // Eigenes WebGL-Canvas im bgHost (wie FractalScene): Das geteilte
+    // figuresCanvas wird durch 2D-Szenen (SpriteArena & Co.) auf einen
+    // 2D-Kontext festgelegt – WebGL darauf wäre für immer gesperrt
+    // (Szenen zeigten dann nur noch den Fallback-Text).
+    let canvas: HTMLCanvasElement | null = null
+    const host = ctx.bgHost
+    if (host && typeof document !== 'undefined' && typeof host.appendChild === 'function') {
+      canvas = document.createElement('canvas')
+      canvas.className = 'sp-visual-bg-canvas'
+      canvas.setAttribute('aria-hidden', 'true')
+      host.appendChild(canvas)
+      this.ownCanvas = true
+    } else {
+      canvas = ctx.figuresCanvas
+      this.ownCanvas = false
+    }
+    this.canvas = canvas
     if (this.canvas && typeof this.canvas.addEventListener === 'function') {
       this.canvas.addEventListener('webglcontextlost', this.onContextLost)
       this.canvas.addEventListener('webglcontextrestored', this.onContextRestored)
@@ -301,10 +318,17 @@ export abstract class GlShaderScene implements VisualScene {
       grad.addColorStop(1, '#160a2e')
       ctx.fillStyle = grad
       ctx.fillRect(0, 0, canvas.width, canvas.height)
-      ctx.font = '700 ' + Math.max(14, canvas.height * 0.04) + 'px system-ui, sans-serif'
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)'
+      ctx.lineWidth = 1.5
+      for (let i = 1; i < 14; i += 1) {
+        ctx.beginPath()
+        ctx.arc(canvas.width / 2, canvas.height / 2, i * canvas.height * 0.045, 0, Math.PI * 2)
+        ctx.stroke()
+      }
+      ctx.font = '700 ' + Math.max(12, canvas.height * 0.028) + 'px system-ui, sans-serif'
       ctx.textAlign = 'center'
-      ctx.fillStyle = 'rgba(255,255,255,0.55)'
-      ctx.fillText(this.name, canvas.width / 2, canvas.height / 2)
+      ctx.fillStyle = 'rgba(255,255,255,0.5)'
+      ctx.fillText(this.name, canvas.width / 2, canvas.height * 0.93)
       void fx
     } catch {
       // Fallback ist optional – nie crashen.
@@ -344,6 +368,8 @@ export abstract class GlShaderScene implements VisualScene {
         // ignored
       }
     }
+    if (this.ownCanvas && canvas && canvas.parentElement) canvas.remove()
+    this.ownCanvas = false
     this.canvas = null
     this.coverCanvas = null
     this.lastFx = null
