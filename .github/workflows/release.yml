@@ -11,6 +11,17 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Nur diese Plattform bauen (Standard: all)"
+        type: choice
+        options:
+          - all
+          - linux
+          - windows
+          - macos
+        default: all
+        required: false
 
 permissions:
   contents: write
@@ -18,6 +29,9 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.label }}
+    # Bei Tag-Pushes (inputs leer) und bei "all" laufen alle Plattformen,
+    # bei manuellen Dispatches nur die gewählte (deutlich schneller).
+    if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == matrix.platform }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,12 +40,15 @@ jobs:
           - os: ubuntu-latest
             label: Linux
             cmd: dist:linux
+            platform: linux
           - os: windows-latest
             label: Windows
             cmd: dist:win
+            platform: windows
           - os: macos-latest
             label: macOS
             cmd: dist:mac
+            platform: macos
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,6 +61,20 @@ jobs:
 
       - name: Dependencies installieren
         run: npm ci
+
+      # Electron-Binary (~110 MB) und electron-builder-Tools (fpm, NSIS,
+      # AppImage-Tools) werden sonst bei jedem Lauf neu heruntergeladen.
+      # Cache-Schlüssel folgt der package-lock.json: Neue Versionen laden
+      # frisch, unveränderte Läufe laufen danach ohne erneuten Download los.
+      - name: Electron/Builder-Downloads cachen
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: ${{ runner.os }}-eb-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-eb-
 
       - name: ${{ matrix.label }}-Artefakte bauen
         run: npm run ${{ matrix.cmd }}
