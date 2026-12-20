@@ -30,13 +30,30 @@ export function loadConfig(configPath) {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8'))
     return {
       masterSink: typeof parsed?.masterSink === 'string' ? parsed.masterSink : fallback.masterSink,
-      outputs: {
-        ...fallback.outputs,
-        ...parsed.outputs
-      }
+      outputs: parsed?.outputs && typeof parsed.outputs === 'object' ? parsed.outputs : {}
     }
-  } catch (err) {
-    console.error('Failed to load config:', err)
+  } catch {
     return fallback
   }
+}
+
+export function saveConfig(config, configPath) {
+  mkdirSync(dirname(configPath), { recursive: true })
+  writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8')
+}
+
+/**
+ * Delay compensation per output: every enabled output is delayed so that all
+ * of them line up with the slowest (highest inherent latency) output.
+ * Returns { <sink>: compensationMs } for enabled outputs only.
+ */
+export function computeDelays(outputs) {
+  const enabled = Object.entries(outputs ?? {}).filter(([, cfg]) => cfg?.enabled)
+  if (enabled.length === 0) return {}
+  const maxLatency = Math.max(...enabled.map(([, cfg]) => Math.max(0, cfg?.latencyMs ?? 0)))
+  const result = {}
+  for (const [sink, cfg] of enabled) {
+    result[sink] = maxLatency - Math.max(0, cfg?.latencyMs ?? 0)
+  }
+  return result
 }

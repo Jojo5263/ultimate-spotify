@@ -1,6 +1,6 @@
 {
   "name": "partyfy-display",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Ultimate Spotify — Spotify TV display (Soloist/Jam, karaoke) + synchronized multi-output audio hub",
   "license": "MIT",
   "repository": {
@@ -107,5 +107,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
-  "desktopName": "ultimate-spotify.desktop"
+  "desktopName": "ultimate-spotify.desktop",
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true
+  }
 }

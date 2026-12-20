@@ -27,3 +27,4 @@ hub.config.json
 
 # Audio-Captures aus Entwicklung/Debug
 *.f32
+.aider*
