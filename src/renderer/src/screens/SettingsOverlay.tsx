@@ -45,8 +45,10 @@ function VisualSourceStatus(): React.JSX.Element {
         if (alive) setLive(false)
       }, 2500)
     }
-    const off = subscribeVisualFrames((frame) => {
-      if (frame.rms > 0.015) publish(performance.now())
+    const off = subscribeVisualFrames(() => {
+      // Jeder eintreffende Frame bedeutet: Loopback-Capture läuft. Auch
+      // leise Passagen/Stille sind Live-Audio, kein Ambient-Fallback.
+      publish(performance.now())
     })
     return () => {
       alive = false

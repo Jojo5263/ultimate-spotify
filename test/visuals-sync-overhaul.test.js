@@ -5,7 +5,15 @@ import {
   applyDebugFilter,
   frameCapturePerfTime
 } from '../src/renderer/src/visuals/audioEngine.ts'
-import { binForHz, computeBandsAndKick, computeSustainFeatures } from '../src/main/visualizer.ts'
+import {
+  INPUT_AUTO_GAIN,
+  InputAutoGain,
+  binForHz,
+  computeBandsAndKick,
+  computePeak,
+  computeRms,
+  computeSustainFeatures
+} from '../src/main/visualizer.ts'
 import { springStep, expApproach } from '../src/renderer/src/visuals/physics.ts'
 
 function bandsWith(subLevel, bassLevel, midLevel = 0, highLevel = 0) {
@@ -410,6 +418,99 @@ describe('Visuals Sync Overhaul – Sample-Rate, Physik, Offset, Debug', () => {
     assert.ok(dropShock > 0.5, `Drop-Schock zu schwach: ${dropShock}`)
     assert.equal(accentAtDrop, 0, 'Snare-Akzent muss beim Drop abgebrochen werden')
     assert.equal(heroAtDrop, true, 'Drop-Schock muss als Hero aktiv sein')
+  })
+
+  test('InputAutoGain: hebt leisen Monitor an, lässt Stille aus und begrenzt Spitzen', () => {
+    // Reine Stille / Grundrauschen unter dem Gate: kein Boost.
+    const silent = new InputAutoGain()
+    let silentGain = 1
+    for (let i = 0; i < 100; i += 1) silentGain = silent.update(0.0004, 0.0012, 23.2)
+    assert.equal(silentGain, 1, 'Stille darf nicht verstärkt werden')
+
+    // Leiser Monitor (RMS 0.01, Peak 0.04): Boost bis nahe targetRms, ohne targetPeak zu reißen.
+    const quiet = new InputAutoGain()
+    let gain = 1
+    for (let i = 0; i < 120; i += 1) gain = quiet.update(0.01, 0.04, 23.2)
+    assert.ok(gain > 8 && gain <= INPUT_AUTO_GAIN.maxGain, `Boost zu klein: ${gain}`)
+    assert.ok(0.04 * gain <= INPUT_AUTO_GAIN.targetPeak + 1e-9, `Peak überschritten: ${0.04 * gain}`)
+
+    // Plötzlicher lauter Transient bei hohem Boost wird auf targetPeak begrenzt.
+    const limited = quiet.update(0.02, 0.2, 23.2)
+    assert.ok(limited <= INPUT_AUTO_GAIN.targetPeak / 0.2 + 1e-9, `Limiter griff nicht: ${limited}`)
+
+    // Laute Quelle: Gain bleibt 1 (keine Absenkung).
+    const loud = new InputAutoGain()
+    assert.equal(loud.update(0.25, 0.6, 23.2), 1)
+  })
+
+  test('Auto-Gain: leiser 120-BPM-Loopback-Kick wird als Live-Musik erkannt statt dauerhaft quiet', () => {
+    const sr = 22050
+    const fft = 2048
+    const hop = 512
+    const hopMs = (hop / sr) * 1000
+    // Sehr leiser 120-BPM-Kick (Rohpeak ≈ 0,04 wie bei niedriger Spotify-Lautstärke).
+    const total = sr * 5
+    const pcm = new Float32Array(total + fft)
+    for (let i = 0; i < total; i += 1) {
+      const t = i / sr
+      const phase = (t % 0.5) / 0.5
+      const kick = phase < 0.18 ? Math.exp(-phase * 18) * 0.035 * Math.sin((2 * Math.PI * 62 * i) / sr) : 0
+      const bed = 0.003 * Math.sin((2 * Math.PI * 110 * i) / sr)
+      pcm[i] = kick + bed
+    }
+
+    const run = (useAgc) => {
+      const agc = new InputAutoGain()
+      const engine = new AudioReactiveEngine()
+      const states = {}
+      let kicks = 0
+      let prevKick = false
+      let maxRms = 0
+      let maxPeak = 0
+      let frames = 0
+      for (let pos = 0; pos + fft <= pcm.length; pos += hop) {
+        const raw = pcm.subarray(pos, pos + fft)
+        const rawRms = computeRms(raw.subarray(0, hop))
+        const rawPeak = computePeak(raw)
+        const gain = useAgc ? agc.update(rawRms, rawPeak, hopMs) : 1
+        const win = new Float32Array(fft)
+        for (let i = 0; i < fft; i += 1) win[i] = raw[i] * gain
+        const { bands, kick } = computeBandsAndKick(win, 24, sr)
+        const rms = computeRms(win.subarray(0, hop))
+        const peak = computePeak(win)
+        maxRms = Math.max(maxRms, rms)
+        maxPeak = Math.max(maxPeak, peak)
+        const t = 1000 + frames * hopMs
+        engine.pushFrame(bands, rms, t, kick, computeSustainFeatures(win, sr), {
+          sampleRate: sr,
+          peak,
+          clipped: rawPeak >= 0.98
+        })
+        const s = engine.update(t)
+        states[s.songState] = (states[s.songState] ?? 0) + 1
+        if (s.kick && !prevKick) kicks += 1
+        prevKick = s.kick
+        frames += 1
+      }
+      const last = engine.update(1000 + frames * hopMs)
+      return { states, kicks, maxRms, maxPeak, last }
+    }
+
+    const raw = run(false)
+    assert.ok(raw.maxRms < 0.04, `Testsignal zu laut: ${raw.maxRms}`)
+    assert.equal(raw.kicks, 0, 'Ohne Auto-Gain wird der leise Kick nicht erkannt')
+    assert.equal(raw.last.bpm, null, 'Ohne Auto-Gain darf kein Tempo erkannt werden')
+    assert.ok((raw.states.quiet ?? 0) > 0)
+
+    const boosted = run(true)
+    const totalFrames = Object.values(boosted.states).reduce((a, b) => a + b, 0)
+    assert.ok(boosted.maxRms > 0.1, `AGC-Boost zu schwach: RMS ${boosted.maxRms}`)
+    assert.ok(boosted.maxPeak <= INPUT_AUTO_GAIN.targetPeak + 0.05, `AGC-Peak zu hoch: ${boosted.maxPeak}`)
+    assert.ok(boosted.kicks >= 6, `Kicks fehlen trotz AGC: ${boosted.kicks}`)
+    assert.ok((boosted.states.quiet ?? 0) < 0.25 * totalFrames, `Zustand bleibt quiet: ${JSON.stringify(boosted.states)}`)
+    assert.ok(boosted.last.bpm !== null && Math.abs(boosted.last.bpm - 120) < 8, `BPM unplausibel: ${boosted.last.bpm}`)
+    assert.ok(boosted.last.bpmConfidence >= 0.7, `Confidence zu niedrig: ${boosted.last.bpmConfidence}`)
+    assert.equal(boosted.last.source, 'live')
   })
 
   test('frameCapturePerfTime rechnet Aufnahme-Wallclock auf die Renderer-Zeitachse um', () => {

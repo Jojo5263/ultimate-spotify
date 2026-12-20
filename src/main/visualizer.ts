@@ -14,6 +14,68 @@ import type { Settings, SustainFrameData, SustainRegionData } from '../shared/ty
 
 const execFileAsync = promisify(execFile)
 
+/**
+ * Automatische Eingangsverstärkung für den Loopback-Monitor. Der Monitor
+ * liegt bei niedriger Abhörlautstärke (Spotify-/Systempegel) oft bei
+ * RMS ≈0,01 und würde sonst dauerhaft als "leise/Quiet" gelten, obwohl
+ * Musik läuft. Die Regelung verstärkt nur leise Signale (nie >1, also
+ * keine Absenkung lauter Quellen), lässt echte Stille/Background-Noise
+ * unterhalb des Gates unangetastet und begrenzt die Spitze auf
+ * `targetPeak`, damit der Boost selbst kein Clipping erzeugt.
+ */
+export const INPUT_AUTO_GAIN = {
+  /** Unterhalb dieses Roh-RMS gilt der Frame als Stille (kein Boost). */
+  gateRms: 0.0015,
+  /** Ziel-RMS des Analyse-Signals (0,16 ≙ −16 dBFS). */
+  targetRms: 0.16,
+  /** Spitzenbegrenzung des verstärkten Signals. */
+  targetPeak: 0.75,
+  /** Maximaler Boost (Faktor); danach reicht die Floating-Point-Auflösung. */
+  maxGain: 16,
+  /** Boost steigt zügig an, fällt bei lauter Passage träge zurück. */
+  attackSec: 0.25,
+  releaseSec: 1.8
+} as const
+
+export class InputAutoGain {
+  private gain = 1
+
+  reset(): void {
+    this.gain = 1
+  }
+
+  get currentGain(): number {
+    return this.gain
+  }
+
+  /**
+   * Gain für den aktuellen Frame fortschreiben und den anzuwendenden
+   * (spitzenbegrenzten) Faktor zurückgeben. `dtMs` ist die Framedauer.
+   */
+  update(rawRms: number, rawPeak: number, dtMs: number): number {
+    const cfg = INPUT_AUTO_GAIN
+    const validRms = Number.isFinite(rawRms) && rawRms > 0 ? rawRms : 0
+    const validPeak = Number.isFinite(rawPeak) && rawPeak > 0 ? rawPeak : 0
+
+    let target = 1
+    if (validRms >= cfg.gateRms && validPeak > 0) {
+      target = Math.min(cfg.maxGain, cfg.targetRms / validRms, cfg.targetPeak / validPeak)
+      target = Math.max(1, target)
+    }
+    const tauSec = target > this.gain ? cfg.attackSec : cfg.releaseSec
+    const dtSec = Math.max(0, Number.isFinite(dtMs) ? dtMs : 0) / 1000
+    const k = 1 - Math.exp(-dtSec / tauSec)
+    this.gain += (target - this.gain) * k
+
+    if (this.gain <= 1) return 1
+    if (validPeak > 0) {
+      // Aktuellen Frame hart unter targetPeak halten; nie unter 1 absenken.
+      return Math.max(1, Math.min(this.gain, cfg.targetPeak / validPeak))
+    }
+    return this.gain
+  }
+}
+
 export const DEFAULT_SAMPLE_RATE = 22050
 const FFT_SIZE = 2048
 const LOG_BAND_MIN_HZ = 21.5
@@ -283,6 +345,7 @@ export class VisualizerService {
   private bufferStartSample = 0
   private totalBytesRead = 0
   private frameSeq = 0
+  private readonly autoGain = new InputAutoGain()
 
   constructor(onFrame: (frame: VisualizerFrameData) => void) {
     this.onFrame = onFrame
@@ -328,6 +391,7 @@ export class VisualizerService {
     this.totalBytesRead = 0
     this.frameSeq = 0
     this.latestFrame = null
+    this.autoGain.reset()
     const proc = spawn(
       'ffmpeg',
       ['-f', 'pulse', '-i', monitor, '-ac', '1', '-ar', String(DEFAULT_SAMPLE_RATE), '-f', 'f32le', 'pipe:1'],
@@ -347,6 +411,17 @@ export class VisualizerService {
         for (let i = 0; i < FFT_SIZE; i += 1) {
           samples[i] = slice.readFloatLE(i * 4)
         }
+        const rawFrameSamples = samples.subarray(0, HOP_SIZE)
+        const rawRms = computeRms(rawFrameSamples)
+        const rawPeak = computePeak(samples)
+        const gain = this.autoGain.update(
+          rawRms,
+          rawPeak,
+          (HOP_SIZE / DEFAULT_SAMPLE_RATE) * 1000
+        )
+        if (gain !== 1) {
+          for (let i = 0; i < FFT_SIZE; i += 1) samples[i] *= gain
+        }
         const frameSamples = samples.subarray(0, HOP_SIZE)
         const { bands, kick } = computeBandsAndKick(samples, BAND_COUNT, DEFAULT_SAMPLE_RATE)
         const sustain = computeSustainFeatures(samples, DEFAULT_SAMPLE_RATE)
@@ -360,7 +435,7 @@ export class VisualizerService {
           bands,
           rms: computeRms(frameSamples),
           peak,
-          clipped: peak >= 0.98,
+          clipped: rawPeak >= 0.98,
           sampleRate: DEFAULT_SAMPLE_RATE,
           kick,
           sustain,
