@@ -9,7 +9,7 @@ import {
   type DebugFilter,
   type FrameAudioState
 } from './audioEngine'
-import { AutoDirector } from './autoDirector'
+import { AutoDirector, resolveAutoPool } from './autoDirector'
 import {
   clamp01,
   clampBandGain,
@@ -100,6 +100,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
   if (!engineRef.current) engineRef.current = new AudioReactiveEngine()
   const directorRef = useRef<AutoDirector | null>(null)
   if (!directorRef.current) directorRef.current = new AutoDirector()
+  const appliedAutoPoolRef = useRef<string>('')
 
   const systemReducedRef = useRef<boolean>(
     typeof window !== 'undefined' &&
@@ -366,7 +367,16 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       if (mode === 'fractal') desired = fractalKeyForSong(trackNow)
       else if (mode === 'figures') desired = 'figures'
       else if (mode === 'mix') desired = 'mix'
-      else if (mode === 'auto')
+      else if (mode === 'illuminati') desired = 'illuminati'
+      else if (mode === 'mlg') desired = 'mlg'
+      else if (mode === 'auto') {
+        // Nutzer-Auswahl der Auto-Szenen anwenden (Toggle in F1).
+        const pool = resolveAutoPool(st.visualAutoScenes)
+        const poolKey = pool.join('|')
+        if (poolKey !== appliedAutoPoolRef.current) {
+          appliedAutoPoolRef.current = poolKey
+          director.setPool(pool)
+        }
         desired = director.update(nowMs, audio.energy, {
           dropPulse: audio.dropPulse,
           calm: audio.calm,
@@ -377,6 +387,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
           macroEnergy: audio.macroEnergy,
           songState: audio.songState
         }).active
+      }
 
       if (desired && desired !== (transition ? transition.toKey : sceneKeys[activeSlot])) {
         startTransition(desired, nowMs, cssW, cssH, scale)

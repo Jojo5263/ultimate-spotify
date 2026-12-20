@@ -72,7 +72,7 @@ export type BridgeState = {
 export type KaraokeMode = 'precise' | 'line'
 
 /** Modus der musiksynchronen Karaoke-Visuals (Fraktale/Figuren/Mix/Auto-Regie). */
-export type VisualMode = 'off' | 'fractal' | 'figures' | 'mix' | 'auto'
+export type VisualMode = 'off' | 'fractal' | 'figures' | 'mix' | 'illuminati' | 'mlg' | 'auto'
 
 /** Aufstellung der Figuren im Karaoke-Bild. */
 export type VisualFormation =
@@ -157,6 +157,8 @@ export type Settings = {
   karaokeVisualsEnabled?: boolean
   /** Welcher Visual-Modus im Karaoke-Bild läuft ('auto' = automatische Regie). */
   visualMode?: VisualMode
+  /** Für den Auto-Modus aktivierte Szenen-Schlüssel (undefined/leer = alle). Mindestens eine bleibt aktiv. */
+  visualAutoScenes?: string[]
   /** Aufstellung der Figuren (Bühne, Orbit, Schwerelos, Spiegel-Duo). */
   visualFormation?: VisualFormation
   /** Reaktionsstärke der Visuals (0..1.5, 1 = normal). */

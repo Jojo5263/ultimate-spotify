@@ -399,7 +399,7 @@ Weitere Eigenschaften:
   Schnell-Buttons `−20/+20 ms`, `½-Beat-Flip` und Signal-Isolation
   (`Alles`, `Nur Kick`, `Nur Sustain`, `Nur Beat-Grid`). Die Isolation
   wirkt nur auf die gerenderte Szene, nie auf Erkennung/Clock.
-- **Szenen & Stile:** Modi `auto/fractal/figures/mix`; Formationen (Bühne,
+- **Szenen & Stile:** Modi `auto/fractal/figures/mix/illuminati/mlg`; Formationen (Bühne,
   Orbit, Schwerelosigkeit, Spiegel-Duo, Screensaver/Perimeter/Flyby);
   Profile `balanced` (sanft) und `concert` (Techno, flashy);
   Farbquellen Albumcover oder Preset-Palettes; eigene Figuren-Bilder sind
@@ -410,7 +410,7 @@ Weitere Eigenschaften:
   Empfindlichkeit, Punch, Band-Gains (Bass/Mitten/Höhen), Beam/Jump/Hold-
   Stärke, Reaktionen pro Beat (0,25–4), festes BPM (80–160) und
   „Ruhige Bewegung“ (wie `prefers-reduced-motion`, Standard: System) —
-  plus Ein-Klick-„Empfohlenes Beat-Preset“ zum Wiederherstellen bewährter Werte.
+  plus Ein-Klick-„Empfohlenes Beat-Preset“ zum Wiederherstellen bewährter Werte. Illuminati (ruhig, gold/dunkel: Pyramide mit all-sehendem Auge) und MLG (Neon-Glitch mit RGB-Split, Blasen und Sonnenbrille beim Drop) laufen als eigene Einzelscreens und sind auch Teil der Auto-Rotation; im Auto-Modus lässt sich per F1 → „Auto-Szenen“ jede Szene einzeln ein- und ausschalten (mindestens eine bleibt aktiv).
 - **Qualität:** Render-Auflösung `auto` senkt bei niedrigen FPS
   automatisch ab; der Bildschirm bleibt per `powerSaveBlocker` wach.
 

@@ -9,9 +9,24 @@ export const AUTO_SCENES = [
   'fractal:julia',
   'figures',
   'mix',
+  'illuminati',
+  'mlg',
   'fractal:kaleido',
   'fractal:waves'
 ] as const
+
+/**
+ * Effektiv aktivierte Auto-Szenen aus der Nutzer-Auswahl auflösen:
+ * Reihenfolge immer AUTO_SCENES, unbekannte Schlüssel ignoriert,
+ * undefined/leer/alles deaktiviert → volle Standard-Rotation
+ * (nie ein leerer Pool). Pure Funktion (testbar).
+ */
+export function resolveAutoPool(enabled?: string[] | null): string[] {
+  if (!enabled || enabled.length === 0) return [...AUTO_SCENES]
+  const wanted = new Set(enabled)
+  const filtered = AUTO_SCENES.filter((key) => wanted.has(key))
+  return filtered.length > 0 ? [...filtered] : [...AUTO_SCENES]
+}
 
 export type AutoDirectorConfig = {
   rotateSec: number
@@ -127,8 +142,8 @@ export class AutoDirector {
   }
 
   private pickNext(energy: number): string {
-    const calm = ['fractal:julia', 'mix', 'fractal:waves']
-    const driven = ['figures', 'mix', 'fractal:kaleido']
+    const calm = ['fractal:julia', 'illuminati', 'mix', 'fractal:waves']
+    const driven = ['figures', 'mix', 'mlg', 'fractal:kaleido']
     const preferred = energy < 0.22 ? calm : energy > 0.55 ? driven : null
     if (preferred) {
       // Nächste bevorzugte Szene in Rotationsreihenfolge (nie dieselbe).
@@ -144,14 +159,14 @@ export class AutoDirector {
 
   /** Energischste Szene aus dem Pool (Mix vor Figuren) – für Drop-Wechsel. */
   private pickEnergetic(): string | null {
-    for (const cand of ['mix', 'figures', 'fractal:kaleido']) {
+    for (const cand of ['mix', 'mlg', 'figures', 'fractal:kaleido']) {
       if (cand !== this.active && this.pool.includes(cand)) return cand
     }
     return null
   }
 
   private pickCalm(): string | null {
-    for (const cand of ['fractal:julia', 'fractal:waves', 'mix']) {
+    for (const cand of ['fractal:julia', 'illuminati', 'fractal:waves', 'mix']) {
       if (cand !== this.active && this.pool.includes(cand)) return cand
     }
     return null

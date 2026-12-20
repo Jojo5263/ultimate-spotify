@@ -29,13 +29,15 @@ type Props = {
   onVisualsChange?: (patch: Partial<Settings>) => void
 }
 
-const VISUAL_MODE_CYCLE: VisualMode[] = ['auto', 'fractal', 'figures', 'mix', 'off']
+const VISUAL_MODE_CYCLE: VisualMode[] = ['auto', 'fractal', 'figures', 'mix', 'illuminati', 'mlg', 'off']
 const VISUAL_MODE_LABELS: Record<VisualMode, string> = {
   off: 'Visuals aus',
   auto: 'Auto',
   fractal: 'Fraktale',
   figures: 'Figuren',
-  mix: 'Mix'
+  mix: 'Mix',
+  illuminati: 'Illuminati',
+  mlg: 'MLG'
 }
 
 function sourceLabel(source: LyricsResult['source']): string {

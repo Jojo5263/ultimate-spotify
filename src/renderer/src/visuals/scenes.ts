@@ -4,6 +4,8 @@ import { FractalScene, type FractalPreset } from './fractalScene'
 import { MixScene } from './mixScene'
 import type { PaletteRgb } from './palette'
 import { SpriteArena } from './spriteArena'
+import { IlluminatiScene } from './illuminatiScene'
+import { MlgScene } from './mlgScene'
 import type { FigureMask, FigureMotionStyle } from './customAssets'
 
 /**
@@ -72,7 +74,7 @@ export type SceneFx = {
 export interface VisualScene {
   id: string
   name: string
-  category: 'fractal' | 'figures' | 'mix'
+  category: 'fractal' | 'figures' | 'mix' | 'illuminati' | 'mlg'
   init(ctx: SceneContext): void
   update(dt: number, audio: AudioState, fx: SceneFx): void
   render(): void
@@ -86,7 +88,9 @@ export const SCENE_DISPLAY_NAMES: Record<string, string> = {
   'fractal:kaleido': 'Fraktal · Kaleidoskop',
   'fractal:waves': 'Fraktal · Wellen',
   figures: 'Figuren',
-  mix: 'Mix'
+  mix: 'Mix',
+  illuminati: 'Illuminati · Das Auge',
+  mlg: 'MLG · Illuminati'
 }
 
 export function sceneDisplayName(key: string): string {
@@ -97,6 +101,8 @@ export function sceneDisplayName(key: string): string {
 export function createScene(key: string): VisualScene {
   if (key === 'figures') return new SpriteArena()
   if (key === 'mix') return new MixScene()
+  if (key === 'illuminati') return new IlluminatiScene()
+  if (key === 'mlg') return new MlgScene()
   if (key.startsWith('fractal:')) {
     const preset = key.slice('fractal:'.length) as FractalPreset
     if (preset === 'kaleido' || preset === 'waves' || preset === 'julia') {

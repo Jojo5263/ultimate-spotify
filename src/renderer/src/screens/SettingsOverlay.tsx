@@ -22,6 +22,8 @@ import {
 } from '../visuals/config'
 import { PRESET_PALETTES } from '../visuals/palette'
 import { subscribeVisualFrames } from '../visuals/visualFrameFeed'
+import { AUTO_SCENES, resolveAutoPool } from '../visuals/autoDirector'
+import { sceneDisplayName } from '../visuals/scenes'
 
 /**
  * Zeigt transparent, ob die Karaoke-Visuals gerade echtes Live-Audio
@@ -178,7 +180,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
         visualJumpScale: clampJumpScale(draft.visualJumpScale),
         visualHoldScale: clampVisualHoldScale(draft.visualHoldScale),
         visualPresetPalette: draft.visualPresetPalette ?? 'neon',
-        visualFigureSet: draft.visualFigureSet ?? ''
+        visualFigureSet: draft.visualFigureSet ?? '',
+        visualAutoScenes: resolveAutoPool(draft.visualAutoScenes)
       })
       if ((next.displayId ?? null) !== (settings.displayId ?? null)) {
         await window.partyfy.setWindowMode({ displayId: next.displayId })
@@ -383,6 +386,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
                   ['fractal', 'Fraktale'],
                   ['figures', 'Figuren'],
                   ['mix', 'Mix'],
+                  ['illuminati', 'Illuminati'],
+                  ['mlg', 'MLG'],
                   ['auto', 'Auto']
                 ] as Array<[VisualMode, string]>
               ).map(([value, label]) => (
@@ -400,7 +405,36 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             </div>
             <div className="sp-field-hint">
               Auto wechselt weich zwischen den Szenen (Songwechsel, Zeitspanne, Energie). Mix: Fraktal im Hintergrund,
-              Figuren davor.
+              Figuren davor. Illuminati und MLG laufen auch als Einzelscreen.
+            </div>
+            <div style={{ marginTop: 10 }}>
+              <label>Auto-Szenen</label>
+              <div className="sp-mode-toggle" role="group" aria-label="Auto-Szenen aktivieren" style={{ marginTop: 6 }}>
+                {AUTO_SCENES.map((key) => {
+                  const enabled = resolveAutoPool(draft.visualAutoScenes).includes(key)
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={enabled}
+                      className={enabled ? 'is-active' : ''}
+                      onClick={() => {
+                        const next = new Set(resolveAutoPool(draft.visualAutoScenes))
+                        if (enabled) next.delete(key)
+                        else next.add(key)
+                        if (next.size === 0) return
+                        update('visualAutoScenes', AUTO_SCENES.filter((k) => next.has(k)))
+                      }}
+                    >
+                      {sceneDisplayName(key)}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="sp-field-hint">
+                Nur für den Auto-Modus: welche Szenen die Regie durchrotieren darf. Mindestens eine bleibt aktiv;
+                Einzelscreen-Modi (z. B. MLG) sind davon unabhängig.
+              </div>
             </div>
 
             <div style={{ marginTop: 10 }}>
