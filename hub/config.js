@@ -29,4 +29,14 @@ export function loadConfig(configPath) {
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8'))
     return {
-      masterSink: typeof parsed?.masterSink === 'string' ? parsed.master
+      masterSink: typeof parsed?.masterSink === 'string' ? parsed.masterSink : fallback.masterSink,
+      outputs: {
+        ...fallback.outputs,
+        ...parsed.outputs
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load config:', err)
+    return fallback
+  }
+}
