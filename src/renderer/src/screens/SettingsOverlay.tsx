@@ -4,7 +4,6 @@ import type { DisplayInfo, HubStatus, Settings, VisualFormation, VisualMode, Vis
 import { IconClose } from '../components/Icons'
 import { FigureManager } from '../visuals/FigureManager'
 import {
-  clamp01,
   clampBandGain,
   clampBeamScale,
   clampBeatDivision,
@@ -22,48 +21,38 @@ import {
   clampMaxFigures
 } from '../visuals/config'
 import { PRESET_PALETTES } from '../visuals/palette'
-import {
-  SustainTracker,
-  bandsToFeatures,
-  frameCapturePerfTime,
-  regionsFromBands,
-  type HoldSnapshot
-} from '../visuals/audioEngine'
+import { subscribeVisualFrames } from '../visuals/visualFrameFeed'
 
 /**
  * Zeigt transparent, ob die Karaoke-Visuals gerade echtes Live-Audio
  * (Loopback-Pegel aus dem Main-Prozess) oder den ruhigen Ambient-Fallback
- * nutzen. Live = Frame mit nennenswerter Energie in den letzten ~2,5 s.
+ * nutzen. Teilt sich den einzigen Frame-Feed (kein zweiter IPC-Listener,
+ * kein setInterval).
  */
 function VisualSourceStatus(): React.JSX.Element {
   const [live, setLive] = useState(false)
   const lastLiveRef = useRef(0)
+  const idleTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     let alive = true
-    const mark = (energy: number): void => {
-      if (energy > 0.03) {
-        lastLiveRef.current = performance.now()
-        if (alive) setLive(true)
-      }
+    const publish = (now: number): void => {
+      lastLiveRef.current = now
+      if (alive) setLive(true)
+      if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current)
+      idleTimerRef.current = window.setTimeout(() => {
+        idleTimerRef.current = null
+        if (alive) setLive(false)
+      }, 2500)
     }
-    const api = typeof window !== 'undefined' ? window.partyfy : undefined
-    let off: (() => void) | undefined
-    if (api && typeof api.onVisualizerFrame === 'function') {
-      off = api.onVisualizerFrame((frame) => mark(frame.rms * 2))
-    } else if (api && typeof api.onVisualizerLevels === 'function') {
-      off = api.onVisualizerLevels((bands) => {
-        const mean = bands.length > 0 ? bands.reduce((a, b) => a + b, 0) / bands.length : 0
-        mark(mean)
-      })
-    }
-    const timer = window.setInterval(() => {
-      if (alive && performance.now() - lastLiveRef.current > 2500) setLive(false)
-    }, 1000)
+    const off = subscribeVisualFrames((frame) => {
+      if (frame.rms > 0.015) publish(performance.now())
+    })
     return () => {
       alive = false
-      window.clearInterval(timer)
-      off?.()
+      if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current)
+      idleTimerRef.current = null
+      off()
     }
   }, [])
 
@@ -79,71 +68,6 @@ type Props = {
   settings: Settings
   onClose: () => void
   onOpenHub?: () => void
-}
-
-/**
- * Live-Debug der Sustain-Erkennung: Bass-/Lead-/Pad-Hold-Balken, Spannung
- * und geschätzte Tonhöhe – zum schnellen Anpassen der Schwellen an eigene Songs.
- * Nutzt denselben Tracker wie die Engine (eigene lokale Instanz, kein Einfluss).
- */
-function HoldDebug({ offsetMs }: { offsetMs: number }): React.JSX.Element {
-  const trackerRef = useRef<SustainTracker | null>(null)
-  if (!trackerRef.current) trackerRef.current = new SustainTracker()
-  const [snap, setSnap] = useState<HoldSnapshot | null>(null)
-  const offsetRef = useRef(offsetMs)
-  offsetRef.current = offsetMs
-
-  useEffect(() => {
-    const tracker = trackerRef.current as SustainTracker
-    const api = typeof window !== 'undefined' ? window.partyfy : undefined
-    let off: (() => void) | undefined
-    if (api && typeof api.onVisualizerFrame === 'function') {
-      off = api.onVisualizerFrame((f) => {
-        const regions = f.sustain
-          ? { bass: f.sustain.bass, lead: f.sustain.lead, pad: f.sustain.pad }
-          : regionsFromBands(f.bands, bandsToFeatures(f.bands, f.rms))
-        tracker.push(regions, frameCapturePerfTime(f, performance.now(), Date.now()))
-      })
-    } else if (api && typeof api.onVisualizerLevels === 'function') {
-      off = api.onVisualizerLevels((bands) => {
-        tracker.push(regionsFromBands(bands, bandsToFeatures(bands, undefined)), performance.now())
-      })
-    }
-    const timer = window.setInterval(() => {
-      setSnap(tracker.sample(performance.now(), offsetRef.current))
-    }, 150)
-    return () => {
-      window.clearInterval(timer)
-      off?.()
-    }
-  }, [])
-
-  const bar = (label: string, v: number): React.JSX.Element => (
-    <div className="sp-hold-debug-row">
-      <span>{label}</span>
-      <div className="sp-hold-debug-track">
-        <div className="sp-hold-debug-fill" style={{ width: `${Math.round(clamp01(v) * 100)}%` }} />
-      </div>
-      <b>{Math.round(clamp01(v) * 100)}%</b>
-    </div>
-  )
-  const pitchHz =
-    snap && snap.pitchNorm > 0.01 ? Math.round(30 * Math.pow(2500 / 30, snap.pitchNorm)) : null
-
-  return (
-    <div className="sp-hold-debug" aria-label="Sustain-Debug">
-      {bar('Bass-Hold', snap?.bass ?? 0)}
-      {bar('Lead-Hold', snap?.lead ?? 0)}
-      {bar('Pad-Hold', snap?.pad ?? 0)}
-      {bar('Spannung', snap?.tension ?? 0)}
-      <div className="sp-hold-debug-row">
-        <span>Tonhöhe</span>
-        <b className="sp-hold-debug-pitch">
-          {pitchHz ? `${pitchHz} Hz` : '—'} {snap?.isHolding ? '· hält' : ''}
-        </b>
-      </div>
-    </div>
-  )
 }
 
 export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.JSX.Element {
@@ -667,7 +591,21 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
                 Figuren steuern. 0 % = aus.
               </span>
             </label>
-            <HoldDebug offsetMs={clampVisualOffsetMs(draft.visualOffsetMs)} />
+            <label className="sp-checkbox-row" style={{ marginTop: 10 }}>
+              <input
+                type="checkbox"
+                checked={draft.visualSyncDebug === true}
+                onChange={(e) => update('visualSyncDebug', e.target.checked)}
+              />
+              <span>
+                <b>Sync-Debug-Overlay im Karaoke-Bild</b>
+                <span className="sp-field-hint">
+                  Zeigt Quelle (LIVE/FALLBACK), Sample-Rate, RMS/Peak, BPM + Confidence, Song-Zustand
+                  (QUIET/VERSE/BUILD/DROP), Offset und Trigger-LEDs. Enthält −20/+20 ms, ½-Beat-Flip und den
+                  Isolationsfilter (Alles / Nur Kick / Nur Sustain / Nur Beat-Grid). Standard: aus.
+                </span>
+              </span>
+            </label>
 
             <label style={{ display: 'block', marginTop: 8 }}>
               Sync-Offset · {draft.visualOffsetMs && draft.visualOffsetMs > 0 ? '+' : ''}

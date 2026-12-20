@@ -2,7 +2,13 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import type { Settings } from '@shared/types'
 import type { Palette } from '../hooks/useCoverPalette'
 import { mergeFigures, useCustomFigures } from '../hooks/useFigureAssets'
-import { AudioReactiveEngine, frameCapturePerfTime, type AudioState } from './audioEngine'
+import {
+  AudioReactiveEngine,
+  applyDebugFilter,
+  frameCapturePerfTime,
+  type DebugFilter,
+  type FrameAudioState
+} from './audioEngine'
 import { AutoDirector } from './autoDirector'
 import {
   clamp01,
@@ -24,9 +30,10 @@ import {
   gentlePulseCap,
   isConcertProfile
 } from './config'
-import { clonePalette, lerpPalette, paletteFromHslStrings, presetPalette, type PaletteRgb } from './palette'
+import { clonePalette, lerpPalette, paletteFromHslStrings, phrasePalette, presetPalette, type PaletteRgb } from './palette'
 import { QualityScaler } from './quality'
 import { createScene, type SceneContext, type SceneFx, type VisualScene } from './scenes'
+import { readLatestVisualFrame } from './visualFrameFeed'
 
 export type VisualStageHandle = {
   /** Dezenten Impuls bei einem Lyrics-Zeilenwechsel auslösen. */
@@ -39,6 +46,8 @@ type Props = {
   settings: Settings
   palette: Palette
   trackKey: string
+  /** Debug-Overlay: Offset direkt (±20 ms) ändern (persistiert der Aufrufer). */
+  onVisualOffsetChange?: (ms: number) => void
 }
 
 const FRACTAL_PRESETS = ['fractal:julia', 'fractal:kaleido', 'fractal:waves']
@@ -67,13 +76,25 @@ function smoothstep01(t: number): number {
  * Figuren-Layer; der Lyrics-Scrim sitzt je Slot zwischen beiden Ebenen.
  * Wird nur gemountet, wenn Visuals aktiv sind.
  */
-export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualStage({ settings, palette, trackKey }, ref) {
+export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualStage(
+  { settings, palette, trackKey, onVisualOffsetChange },
+  ref
+) {
   const rootRef = useRef<HTMLDivElement>(null)
   const slotRefs = useRef<Array<HTMLDivElement | null>>([])
   const bgHostRefs = useRef<Array<HTMLDivElement | null>>([])
   const figuresCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([])
   const animatedRefs = useRef<Array<HTMLDivElement | null>>([])
   const scrimRefs = useRef<Array<HTMLDivElement | null>>([])
+  const debugFilterRef = useRef<DebugFilter>('all')
+  const debugSourceRef = useRef<HTMLSpanElement>(null)
+  const debugRateRef = useRef<HTMLSpanElement>(null)
+  const debugInputRef = useRef<HTMLSpanElement>(null)
+  const debugBpmRef = useRef<HTMLSpanElement>(null)
+  const debugStateRef = useRef<HTMLSpanElement>(null)
+  const debugOffsetRef = useRef<HTMLSpanElement>(null)
+  const debugLedsRef = useRef<Record<string, HTMLSpanElement | null>>({})
+  const debugFilterBtnsRef = useRef<Record<string, HTMLButtonElement | null>>({})
 
   const engineRef = useRef<AudioReactiveEngine | null>(null)
   if (!engineRef.current) engineRef.current = new AudioReactiveEngine()
@@ -88,8 +109,8 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
   const { figures: customFigures } = useCustomFigures(settings.visualFigureSet ?? '')
 
-  const liveRef = useRef({ settings, palette, trackKey, customFigures })
-  liveRef.current = { settings, palette, trackKey, customFigures }
+  const liveRef = useRef({ settings, palette, trackKey, customFigures, onVisualOffsetChange })
+  liveRef.current = { settings, palette, trackKey, customFigures, onVisualOffsetChange }
 
   useImperativeHandle(ref, () => ({
     pulseLyrics: () => {
@@ -116,46 +137,13 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     let lastTrackKey: string | null = null
     let paletteCurrent: PaletteRgb | null = null
 
-    let latestFrame: {
-      bands: number[]
-      rms?: number
-      kick?: number
-      sustain?: import('@shared/types').SustainFrameData
-      at: number
-      seq: number
-    } | null = null
-    let frameSeq = 0
     let pushedSeq = 0
     let lastPushAtPerf = -Infinity
-
-    const api = (typeof window !== 'undefined' ? window.partyfy : undefined) as
-      | {
-          onVisualizerFrame?: (
-            cb: (f: {
-              bands: number[]
-              rms: number
-              kick?: number
-              sustain?: import('@shared/types').SustainFrameData
-              captureTsMs?: number
-            }) => void
-          ) => () => void
-          onVisualizerLevels?: (cb: (levels: number[]) => void) => () => void
-        }
-      | undefined
-    let unsubscribe: (() => void) | undefined
-    if (api && typeof api.onVisualizerFrame === 'function') {
-      unsubscribe = api.onVisualizerFrame((f) => {
-        frameSeq += 1
-        // Aufnahmezeit (Fensterzentrum) auf die Performance-Zeitskala
-        // zurückrechnen, statt die Empfangszeit zu verwenden.
-        const at = frameCapturePerfTime(f, performance.now(), Date.now())
-        latestFrame = { bands: f.bands, rms: f.rms, kick: f.kick, sustain: f.sustain, at, seq: frameSeq }
-      })
-    } else if (api && typeof api.onVisualizerLevels === 'function') {
-      unsubscribe = api.onVisualizerLevels((bands) => {
-        frameSeq += 1
-        latestFrame = { bands, at: performance.now(), seq: frameSeq }
-      })
+    const debugText = (el: HTMLElement | null, text: string): void => {
+      if (el && el.textContent !== text) el.textContent = text
+    }
+    const debugClass = (el: HTMLElement | null, className: string, on: boolean): void => {
+      if (el) el.classList.toggle(className, on)
     }
 
     const slotEl = (i: number): HTMLDivElement | null => slotRefs.current[i] ?? null
@@ -239,7 +227,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         return
       }
       if (lastTs === null) lastTs = nowMs
-      const dtMs = Math.max(0, Math.min(100, nowMs - lastTs))
+      const dtMs = Math.max(0, Math.min(50, nowMs - lastTs))
       lastTs = nowMs
       const dt = Math.max(0.001, dtMs / 1000)
 
@@ -289,21 +277,33 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       engine.setSensitivity(clampVisualSensitivity(st.visualSensitivity))
       engine.setFixedBpm(clampFixedBpm(st.visualFixedBpm))
 
-      if (latestFrame && latestFrame.seq !== pushedSeq) {
-        pushedSeq = latestFrame.seq
+      // Zentraler Frame-Ingest: genau ein Feed/IPC-Listener, ein Push pro
+      // neuem Frame, eine FrameAudioState pro rAF (dt <= 50 ms).
+      const incoming = readLatestVisualFrame()
+      if (incoming && incoming.seq !== pushedSeq) {
+        pushedSeq = incoming.seq
+        const at = frameCapturePerfTime(
+          { captureTsMs: incoming.captureTsMs },
+          incoming.receivedAtPerf,
+          incoming.receivedAtDate
+        )
         // Monoton klemmen (IPC-Jitter kann Zeitstempel minimal vertauschen).
-        const pushAt = Math.max(latestFrame.at, lastPushAtPerf)
+        const pushAt = Math.max(at, lastPushAtPerf)
         lastPushAtPerf = pushAt
-        engine.pushFrame(latestFrame.bands, latestFrame.rms, pushAt, latestFrame.kick, latestFrame.sustain)
+        engine.pushFrame(incoming.bands, incoming.rms, pushAt, incoming.kick, incoming.sustain, {
+          sampleRate: incoming.sampleRate,
+          peak: incoming.peak,
+          clipped: incoming.clipped
+        })
       }
-      const audio: AudioState = engine.update(nowMs)
+      const audio: FrameAudioState = engine.update(nowMs)
 
       // Band-Verstärkungen (Bass/Mitten/Höhen) wirken auf die Szenen-Signale,
       // nicht auf Erkennung (Drop/Calm/BPM bleiben am echten Signal).
       const bassGain = clampBandGain(st.visualBassGain)
       const midGain = clampBandGain(st.visualMidGain)
       const highGain = clampBandGain(st.visualHighGain)
-      const sceneAudio: AudioState =
+      const gainedAudio: FrameAudioState =
         bassGain === 1 && midGain === 1 && highGain === 1
           ? audio
           : {
@@ -313,6 +313,40 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
               mid: clamp01(audio.mid * midGain),
               high: clamp01(audio.high * highGain)
             }
+      // Debug-Isolationsfilter wirkt nur auf die Szenen, nie auf Erkennung/Clock.
+      const sceneAudio = applyDebugFilter(gainedAudio, debugFilterRef.current)
+
+      if (live.settings.visualSyncDebug) {
+        const offsetNow = clampVisualOffsetMs(live.settings.visualOffsetMs)
+        debugText(debugSourceRef.current, audio.source === 'live' ? 'LIVE' : 'FALLBACK')
+        debugSourceRef.current?.classList.toggle('is-live', audio.source === 'live')
+        debugText(debugRateRef.current, `${audio.sampleRate} Hz`)
+        debugText(
+          debugInputRef.current,
+          `RMS ${audio.inputRms.toFixed(3)} · Peak ${audio.inputPeak.toFixed(2)}${audio.inputClipped ? ' · CLIP' : ''}`
+        )
+        debugText(
+          debugBpmRef.current,
+          `${audio.bpm !== null ? audio.bpm.toFixed(1) : '—'} BPM · Conf ${(audio.bpmConfidence * 100).toFixed(0)}%`
+        )
+        debugText(
+          debugStateRef.current,
+          `${audio.songState.toUpperCase()} · Takt ${audio.barIndex + 1} · Phrase ${Math.round(audio.phraseProgress * 100)}%`
+        )
+        debugText(debugOffsetRef.current, `${offsetNow > 0 ? '+' : ''}${offsetNow} ms`)
+        const leds: Record<string, boolean> = {
+          kick: audio.kick || audio.kickPulse > 0.12,
+          snare: audio.snare || audio.snarePulse > 0.15 || audio.snareAccentPulse > 0.1,
+          hat: audio.hat || audio.hatPulse > 0.12,
+          bass: audio.bassHold > 0.1,
+          lead: audio.leadHold > 0.1,
+          bar: audio.isDownbeat || audio.downbeatPulse > 0.18
+        }
+        for (const key of Object.keys(leds)) debugClass(debugLedsRef.current[key], 'is-on', leds[key])
+        for (const key of Object.keys(debugFilterBtnsRef.current)) {
+          debugClass(debugFilterBtnsRef.current[key], 'is-active', key === debugFilterRef.current)
+        }
+      }
 
       // Songwechsel: Regie + Engine zurücksetzen (Palette läuft weich weiter).
       const trackNow = live.trackKey
@@ -334,7 +368,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         desired = director.update(nowMs, audio.energy, {
           dropPulse: audio.dropPulse,
           calm: audio.calm,
-          concert
+          concert,
+          phraseIndex: audio.phraseIndex,
+          barIndex: audio.barIndex,
+          beatPhase: audio.beatPhase,
+          macroEnergy: audio.macroEnergy,
+          songState: audio.songState
         }).active
 
       if (desired && desired !== (transition ? transition.toKey : sceneKeys[activeSlot])) {
@@ -351,10 +390,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       }
 
       // Palette: Cover-Ziel oder Preset, weich zwischen Songs gleitend.
-      const paletteTarget =
+      const basePaletteTarget =
         st.visualColorSource === 'preset'
           ? presetPalette(st.visualPresetPalette)
           : paletteFromHslStrings(live.palette)
+      // Harmonische Palettenvariante nur pro Phrase (stabil, kein Beat-Farbwechsel).
+      const paletteTarget = phrasePalette(basePaletteTarget, audio.phraseIndex, 0.28)
       if (!paletteCurrent) paletteCurrent = clonePalette(paletteTarget)
       else paletteCurrent = lerpPalette(paletteCurrent, paletteTarget, 1 - Math.exp(-dt / 0.9))
 
@@ -396,7 +437,6 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     return () => {
       window.cancelAnimationFrame(raf)
       document.removeEventListener('visibilitychange', onVisibility)
-      unsubscribe?.()
       for (const scene of scenes) scene?.dispose()
     }
     // Engine/Director sind_ref-basiert; der Loop liest alles Weitere live.
@@ -440,6 +480,95 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
           />
         </div>
       ))}
+      <div
+        className="sp-sync-debug"
+        aria-label="Sync-Debug"
+        aria-hidden={!settings.visualSyncDebug}
+        style={{ display: settings.visualSyncDebug ? undefined : 'none' }}
+      >
+        <div className="sp-sync-debug-head">
+          <b>Sync-Debug</b>
+          <span ref={debugSourceRef} className="sp-sync-debug-source">
+            LIVE/FALLBACK
+          </span>
+          <span ref={debugRateRef}>22050 Hz</span>
+        </div>
+        <div className="sp-sync-debug-grid">
+          <span ref={debugInputRef}>RMS —</span>
+          <span ref={debugBpmRef}>— BPM · Conf —</span>
+          <span ref={debugStateRef}>—</span>
+          <span ref={debugOffsetRef}>0 ms</span>
+        </div>
+        <div className="sp-sync-debug-lights" aria-label="Trigger-LEDs">
+          {(
+            [
+              ['kick', 'KICK'],
+              ['snare', 'SNARE'],
+              ['hat', 'HAT'],
+              ['bass', 'BASS-HOLD'],
+              ['lead', 'LEAD-HOLD'],
+              ['bar', 'BAR-1']
+            ] as Array<[string, string]>
+          ).map(([key, label]) => (
+            <span key={key} className="sp-sync-debug-led-wrap">
+              <span
+                ref={(el) => {
+                  debugLedsRef.current[key] = el
+                }}
+                className="sp-sync-debug-led"
+              />
+              {label}
+            </span>
+          ))}
+        </div>
+        <div className="sp-sync-debug-actions">
+          <button
+            type="button"
+            onClick={() => {
+              const cur = clampVisualOffsetMs(liveRef.current.settings.visualOffsetMs)
+              liveRef.current.onVisualOffsetChange?.(clampVisualOffsetMs(cur - 20))
+            }}
+          >
+            −20 ms
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const cur = clampVisualOffsetMs(liveRef.current.settings.visualOffsetMs)
+              liveRef.current.onVisualOffsetChange?.(clampVisualOffsetMs(cur + 20))
+            }}
+          >
+            +20 ms
+          </button>
+          <button type="button" onClick={() => engineRef.current?.nudgeHalfBeat()}>
+            ½-Beat-Flip
+          </button>
+        </div>
+        <div className="sp-sync-debug-actions" aria-label="Signal-Isolation">
+          {(
+            [
+              ['all', 'Alles'],
+              ['kick', 'Nur Kick'],
+              ['sustain', 'Nur Sustain'],
+              ['beat-grid', 'Nur Beat-Grid']
+            ] as Array<[DebugFilter, string]>
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              ref={(el) => {
+                debugFilterBtnsRef.current[value] = el
+              }}
+              className={debugFilterRef.current === value ? 'is-active' : ''}
+              onClick={() => {
+                debugFilterRef.current = value
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   )
 })

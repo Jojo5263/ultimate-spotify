@@ -61,6 +61,8 @@ function fileLabel(name: string): string {
   return base.trim() || 'Figur'
 }
 
+let pendingImportSeq = 0
+
 export function FigureManager({ activeSet, onActiveSetChange }: Props): React.JSX.Element {
   const [figures, setFigures] = useState<StoredFigure[]>([])
   const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({})
@@ -172,7 +174,7 @@ export function FigureManager({ activeSet, onActiveSetChange }: Props): React.JS
       const error = validateFigureFile(file)
       const originalUrl = URL.createObjectURL(file)
       const item: PendingImport = {
-        key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        key: `${Date.now()}-${(pendingImportSeq += 1).toString(36)}`,
         file,
         name: fileLabel(file.name),
         collection: 'Standard',

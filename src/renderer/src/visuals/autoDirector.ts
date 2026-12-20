@@ -39,6 +39,12 @@ export type DirectorUpdateOptions = {
   calm?: number
   /** Techno-Konzert-Profil: Drop-Wechsel mit kurzem Crossfade erlauben. */
   concert?: boolean
+  /** Phrasen-/Taktindex aus der zentralen FrameAudioState (bevorzugt). */
+  phraseIndex?: number
+  barIndex?: number
+  beatPhase?: number
+  macroEnergy?: number
+  songState?: string
 }
 
 const CONCERT_DROP_CROSSFADE_MS = 600
@@ -61,6 +67,9 @@ export class AutoDirector {
   private lastSwitchAt = -Infinity
   private transition: { from: string; to: string; at: number; dur: number } | null = null
   private everStarted = false
+  private lastPhraseIndex: number | null = null
+  private lastBarIndex: number | null = null
+  private phraseSwitches: number[] = []
 
   constructor(config: Partial<AutoDirectorConfig> = {}, pool: string[] = [...AUTO_SCENES]) {
     this.config = { ...DEFAULT_DIRECTOR_CONFIG, ...config }
@@ -104,6 +113,9 @@ export class AutoDirector {
     this.lastSwitchAt = nowMs
     this.transition = null
     this.everStarted = true
+    this.lastPhraseIndex = null
+    this.lastBarIndex = null
+    this.phraseSwitches = []
     return pick
   }
 
@@ -158,18 +170,47 @@ export class AutoDirector {
     const dwellMs = nowMs - this.lastSwitchAt
     const sceneAgeMs = nowMs - this.sceneStartedAt
     if (this.pool.length < 2) {
+      this.lastPhraseIndex = options.phraseIndex ?? this.lastPhraseIndex
+      this.lastBarIndex = options.barIndex ?? this.lastBarIndex
       return { active: this.active, changedTo: null, transitioning: false }
     }
 
-    // Techno-Drop: sofort (Mindest-Haltezeit halbiert) auf die energischste
-    // Szene, mit kurzem, knackigem Crossfade statt breitem 1,5-s-Blend.
-    if (options.concert && (options.dropPulse ?? 0) > 0.55 && dwellMs >= this.config.minDwellSec * 500) {
+    // Phrasen-/Taktkopplung: Sobald die Engine Taktinformation liefert, sind
+    // Szenenwechsel ausschließlich an Phrasengrenzen (nicht mitten in der
+    // Phrase, nicht per Timer) erlaubt. Ohne Taktinfo bleibt der bisherige
+    // zeitbasierte Fallback für reine UI-/Alt-Tests erhalten.
+    const tempoKnown = options.phraseIndex !== undefined || options.barIndex !== undefined
+    const phraseChanged =
+      options.phraseIndex !== undefined &&
+      this.lastPhraseIndex !== null &&
+      options.phraseIndex !== this.lastPhraseIndex
+    const barChanged =
+      options.barIndex !== undefined &&
+      this.lastBarIndex !== null &&
+      options.barIndex !== this.lastBarIndex
+    // Takt-/Phrasenindex wechselt nur an der jeweiligen Grenze; gleiche
+    // Indizes (mitten in Takt/Phrase) erlauben nie einen Wechsel.
+    const barBoundary = tempoKnown ? phraseChanged || barChanged : true
+    if (options.phraseIndex !== undefined) this.lastPhraseIndex = options.phraseIndex
+    if (options.barIndex !== undefined) this.lastBarIndex = options.barIndex
+
+    const commitable = barBoundary
+
+    // Techno-Drop: am echten Drop (an der Takt-/Phrasengrenze) auf die
+    // energischste Szene mit kurzem Crossfade statt breitem 1,5-s-Blend.
+    if (
+      commitable &&
+      options.concert &&
+      (options.dropPulse ?? 0) > 0.55 &&
+      dwellMs >= this.config.minDwellSec * 500
+    ) {
       const next = this.pickEnergetic()
       if (next) {
         this.transition = { from: this.active, to: next, at: nowMs, dur: CONCERT_DROP_CROSSFADE_MS }
         this.active = next
         this.sceneStartedAt = nowMs
         this.lastSwitchAt = nowMs
+        this.phraseSwitches.push(nowMs)
         return { active: next, changedTo: next, transitioning: true }
       }
     }
@@ -178,20 +219,29 @@ export class AutoDirector {
       return { active: this.active, changedTo: null, transitioning: false }
     }
 
-    // Breakdown (ruhige Passage): bevorzugt ruhige Fraktal-Szene – auch
-    // vor Ablauf der Rotationszeit, mit normalem Crossfade.
-    if ((options.calm ?? 0) > 0.75) {
+    // Breakdown (ruhige Passage): bevorzugt ruhige Fraktal-Szene an der
+    // nächsten Phrasengrenze, mit normalem Crossfade.
+    if (commitable && (options.calm ?? 0) > 0.75) {
       const calmNext = this.pickCalm()
       if (calmNext && calmNext !== this.active) {
         this.transition = { from: this.active, to: calmNext, at: nowMs, dur: this.config.crossfadeMs }
         this.active = calmNext
         this.sceneStartedAt = nowMs
         this.lastSwitchAt = nowMs
+        this.phraseSwitches.push(nowMs)
         return { active: calmNext, changedTo: calmNext, transitioning: true }
       }
     }
 
-    if (sceneAgeMs < this.config.rotateSec * 1000) {
+    // Timer nur als Fallback ohne Taktinfo; mit Taktinfo zählt der
+    // Phrasenfortschritt als Rotationsuhr (deterministisch, nie mid-phrase).
+    const rotationDue = tempoKnown
+      ? commitable && sceneAgeMs >= this.config.minDwellSec * 1000
+      : sceneAgeMs >= this.config.rotateSec * 1000
+    if (tempoKnown && !commitable) {
+      return { active: this.active, changedTo: null, transitioning: false }
+    }
+    if (!rotationDue) {
       return { active: this.active, changedTo: null, transitioning: false }
     }
 
@@ -200,6 +250,7 @@ export class AutoDirector {
     this.active = next
     this.sceneStartedAt = nowMs
     this.lastSwitchAt = nowMs
+    this.phraseSwitches.push(nowMs)
     return { active: next, changedTo: next, transitioning: true }
   }
 }

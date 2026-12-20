@@ -14,8 +14,12 @@ import type { Settings, SustainFrameData, SustainRegionData } from '../shared/ty
 
 const execFileAsync = promisify(execFile)
 
-const SAMPLE_RATE = 22050
+export const DEFAULT_SAMPLE_RATE = 22050
 const FFT_SIZE = 2048
+const LOG_BAND_MIN_HZ = 21.5
+const LOG_BAND_MAX_HZ = 11025
+const KICK_BAND_FROM_HZ = 40
+const KICK_BAND_TO_HZ = 110
 const HOP_SIZE = 512
 const BAND_COUNT = 24
 const SEND_INTERVAL_MS = 25
@@ -78,26 +82,46 @@ for (let i = 0; i < FFT_SIZE; i += 1) {
 }
 
 /**
+ * Exakte Bin-Position einer Frequenz: bin = round(freqHz * fftSize / sampleRate).
+ * Nie mit hartkodierter Rate rechnen – 44,1 kHz und 48 kHz müssen dieselbe
+ * Frequenz auf ihren jeweiligen Bin abbilden. Pure Funktion (testbar).
+ */
+export function binForHz(freqHz: number, fftSize = FFT_SIZE, sampleRate = DEFAULT_SAMPLE_RATE): number {
+  if (!Number.isFinite(freqHz) || !Number.isFinite(sampleRate) || sampleRate <= 0) return 0
+  return Math.round((freqHz * fftSize) / sampleRate)
+}
+
+/**
  * Pegelbänder + Kick-Hüllkurve aus PCM-Samples berechnen (eine FFT).
  * Pure Funktion (testbar). Die Kick-Hüllkurve mittelt die linearen
  * Magnituden der tiefsten Bins (~20–120 Hz) – sie reagiert auf den
  * Sub-Bass-Impuls einer Kickdrum deutlich zeitnäher als die
  * logarithmisch komprimierten Anzeige-Bänder.
  */
-export function computeBandsAndKick(samples: Float32Array, bandCount = BAND_COUNT): { bands: number[]; kick: number } {
+export function computeBandsAndKick(
+  samples: Float32Array,
+  bandCount = BAND_COUNT,
+  sampleRate = DEFAULT_SAMPLE_RATE
+): { bands: number[]; kick: number } {
   const framed = new Float32Array(FFT_SIZE)
   const limit = Math.min(samples.length, FFT_SIZE)
   for (let i = 0; i < limit; i += 1) framed[i] = samples[i] * WINDOW[i]
 
   const magnitudes = fftMagnitudes(framed)
   const bands: number[] = []
-  const minBin = 2
-  const maxBin = magnitudes.length
+  const nyquist = sampleRate / 2
+  const maxFreq = Math.min(LOG_BAND_MAX_HZ, nyquist)
+  const minBin = Math.max(1, binForHz(LOG_BAND_MIN_HZ, FFT_SIZE, sampleRate))
+  const maxBin = Math.max(minBin + 1, Math.min(magnitudes.length, binForHz(maxFreq, FFT_SIZE, sampleRate)))
   for (let b = 0; b < bandCount; b += 1) {
-    const start = Math.floor(minBin * Math.pow(maxBin / minBin, b / bandCount))
-    const end = Math.max(start + 1, Math.floor(minBin * Math.pow(maxBin / minBin, (b + 1) / bandCount)))
+    const f0 = LOG_BAND_MIN_HZ * Math.pow(maxFreq / LOG_BAND_MIN_HZ, b / bandCount)
+    const f1 = LOG_BAND_MIN_HZ * Math.pow(maxFreq / LOG_BAND_MIN_HZ, (b + 1) / bandCount)
+    const start = Math.max(minBin, Math.min(maxBin - 1, binForHz(f0, FFT_SIZE, sampleRate)))
+    let end = binForHz(f1, FFT_SIZE, sampleRate)
+    if (end <= start) end = Math.min(maxBin, start + 1)
+    end = Math.min(maxBin, end)
     let peak = 0
-    for (let i = start; i < Math.min(end, maxBin); i += 1) {
+    for (let i = start; i < end; i += 1) {
       if (magnitudes[i] > peak) peak = magnitudes[i]
     }
     // Kompression für Anzeige: logarithmisch, Pegel ~0..1
@@ -105,26 +129,38 @@ export function computeBandsAndKick(samples: Float32Array, bandCount = BAND_COUN
     bands.push(Math.max(0, Math.min(1, level)))
   }
 
-  // Kick-Hüllkurve: mittlere Magnitude der Bins 2..11 (~21–118 Hz).
+  // Kick-Hüllkurve: mittlere Magnitude der Bins für 40–110 Hz (exakt über
+  // die tatsächliche Sample-Rate berechnet, nie hartkodiert).
+  const kickFrom = Math.max(1, Math.min(magnitudes.length - 1, binForHz(KICK_BAND_FROM_HZ, FFT_SIZE, sampleRate)))
+  const kickTo = Math.max(
+    kickFrom + 1,
+    Math.min(magnitudes.length, binForHz(KICK_BAND_TO_HZ, FFT_SIZE, sampleRate))
+  )
   let kickSum = 0
-  const kickBins = 10
-  for (let i = 0; i < kickBins; i += 1) kickSum += magnitudes[minBin + i] ?? 0
-  const kickMean = kickSum / kickBins
+  let kickCount = 0
+  for (let i = kickFrom; i < kickTo; i += 1) {
+    kickSum += magnitudes[i] ?? 0
+    kickCount += 1
+  }
+  const kickMean = kickCount > 0 ? kickSum / kickCount : 0
   const kick = Math.max(0, Math.min(1, kickMean * 28))
   return { bands, kick }
 }
 
 /** Pegelbänder aus PCM-Samples berechnen (24 logarithmische Bänder, 0..1). */
-export function computeBands(samples: Float32Array, bandCount = BAND_COUNT): number[] {
-  return computeBandsAndKick(samples, bandCount).bands
+export function computeBands(
+  samples: Float32Array,
+  bandCount = BAND_COUNT,
+  sampleRate = DEFAULT_SAMPLE_RATE
+): number[] {
+  return computeBandsAndKick(samples, bandCount, sampleRate).bands
 }
 
 /** Dedizierte Kick-/Sub-Bass-Hüllkurve 0..1 aus PCM-Samples. */
-export function computeKickLevel(samples: Float32Array): number {
-  return computeBandsAndKick(samples).kick
+export function computeKickLevel(samples: Float32Array, sampleRate = DEFAULT_SAMPLE_RATE): number {
+  return computeBandsAndKick(samples, BAND_COUNT, sampleRate).kick
 }
 
-const BIN_WIDTH_HZ = SAMPLE_RATE / FFT_SIZE
 // Sustain-Regionen als Bin-Bereiche (2048er-FFT, Binbreite ≈10,8 Hz).
 // Energie-Skalen pro Region empirisch kalibriert (Sinus .4/.9 vs. Rauschen):
 // breite Regionen verdünnen die RMS-Magnitude tonaler Peaks entsprechend.
@@ -140,16 +176,23 @@ const SUSTAIN_REGIONS = {
  * Mittel), Crest Factor (Peak/Mittel) und Peak-Frequenz mit parabolischer
  * Interpolation. Pure Funktion (testbar, Skalierung empirisch kalibriert).
  */
-export function computeSustainFeatures(samples: Float32Array): SustainFrameData {
+export function computeSustainFeatures(
+  samples: Float32Array,
+  sampleRate = DEFAULT_SAMPLE_RATE
+): SustainFrameData {
   const framed = new Float32Array(FFT_SIZE)
   const limit = Math.min(samples.length, FFT_SIZE)
   for (let i = 0; i < limit; i += 1) framed[i] = samples[i] * WINDOW[i]
   const magnitudes = fftMagnitudes(framed)
+  const binWidthHz = sampleRate / FFT_SIZE
 
   const region = (name: keyof typeof SUSTAIN_REGIONS, withPeak: boolean): SustainRegionData => {
     const cfg = SUSTAIN_REGIONS[name]
-    const from = Math.max(1, Math.floor(cfg.fromHz / BIN_WIDTH_HZ))
-    const to = Math.min(magnitudes.length - 1, Math.ceil(cfg.toHz / BIN_WIDTH_HZ))
+    const from = Math.max(1, Math.min(magnitudes.length - 2, binForHz(cfg.fromHz, FFT_SIZE, sampleRate)))
+    const to = Math.min(
+      magnitudes.length - 1,
+      Math.max(from, binForHz(cfg.toHz, FFT_SIZE, sampleRate))
+    )
     let sum = 0
     let sumSq = 0
     let logSum = 0
@@ -179,7 +222,7 @@ export function computeSustainFeatures(samples: Float32Array): SustainFrameData 
       const c = magnitudes[Math.min(magnitudes.length - 1, peakBin + 1)] ?? 0
       const denom = a - 2 * b + c
       const offset = Math.abs(denom) > 1e-12 ? Math.max(-1, Math.min(1, (0.5 * (a - c)) / denom)) : 0
-      peakFreq = (peakBin + offset) * BIN_WIDTH_HZ
+      peakFreq = (peakBin + offset) * binWidthHz
     }
     return withPeak ? { energy, flatness, crest, peakFreq } : { energy, flatness, crest }
   }
@@ -202,9 +245,22 @@ export function computeRms(samples: Float32Array): number {
   return Math.sqrt(sum / samples.length)
 }
 
+/** Spitzenpegel 0..~1+ aus PCM-Samples (Diagnose für Clipping/Headroom). */
+export function computePeak(samples: Float32Array): number {
+  let peak = 0
+  for (let i = 0; i < samples.length; i += 1) {
+    const a = Math.abs(samples[i])
+    if (a > peak) peak = a
+  }
+  return peak
+}
+
 export type VisualizerFrameData = {
   bands: number[]
   rms: number
+  peak: number
+  clipped: boolean
+  sampleRate: number
   kick: number
   sustain: SustainFrameData
   seq: number
@@ -218,8 +274,10 @@ export class VisualizerService {
   private proc: ChildProcess | null = null
   private buffer: Buffer = Buffer.alloc(0)
   private sendTimer: NodeJS.Timeout | null = null
+  private retryTimer: NodeJS.Timeout | null = null
   private latestFrame: VisualizerFrameData | null = null
   private stopped = true
+  private starting = false
   private readonly onFrame: (frame: VisualizerFrameData) => void
   /** Absolute Position von buffer[0] im PCM-Strom (Samples). */
   private bufferStartSample = 0
@@ -235,7 +293,21 @@ export class VisualizerService {
   }
 
   async start(): Promise<void> {
-    if (this.proc) return
+    if (this.proc || this.starting) return
+    this.starting = true
+    try {
+      await this.startInternal()
+    } finally {
+      this.starting = false
+    }
+  }
+
+  private async startInternal(): Promise<void> {
+    this.stopped = false
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
     let monitor: string
     try {
       const sink = (await execFileAsync('pactl', ['get-default-sink'])).stdout.trim()
@@ -244,8 +316,13 @@ export class VisualizerService {
     } catch {
       return
     }
+    // stop() kann während des async pactl-Aufrufs gerufen worden sein.
+    if (this.stopped || this.proc) return
+    if (this.sendTimer) {
+      clearInterval(this.sendTimer)
+      this.sendTimer = null
+    }
 
-    this.stopped = false
     this.buffer = Buffer.alloc(0)
     this.bufferStartSample = 0
     this.totalBytesRead = 0
@@ -253,12 +330,13 @@ export class VisualizerService {
     this.latestFrame = null
     const proc = spawn(
       'ffmpeg',
-      ['-f', 'pulse', '-i', monitor, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 'f32le', 'pipe:1'],
+      ['-f', 'pulse', '-i', monitor, '-ac', '1', '-ar', String(DEFAULT_SAMPLE_RATE), '-f', 'f32le', 'pipe:1'],
       { stdio: ['ignore', 'pipe', 'ignore'] }
     )
     this.proc = proc
 
     proc.stdout?.on('data', (chunk: Buffer) => {
+      if (this.proc !== proc) return
       this.totalBytesRead += chunk.length
       this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
       const frameBytes = FFT_SIZE * 4
@@ -270,16 +348,20 @@ export class VisualizerService {
           samples[i] = slice.readFloatLE(i * 4)
         }
         const frameSamples = samples.subarray(0, HOP_SIZE)
-        const { bands, kick } = computeBandsAndKick(samples)
-        const sustain = computeSustainFeatures(samples)
+        const { bands, kick } = computeBandsAndKick(samples, BAND_COUNT, DEFAULT_SAMPLE_RATE)
+        const sustain = computeSustainFeatures(samples, DEFAULT_SAMPLE_RATE)
+        const peak = computePeak(samples)
         // Aufnahmezeit des Fensterzentrums: Alles, was nach dem Zentrum
         // schon gelesen wurde, ist genau so alt.
         const centerSample = this.bufferStartSample + FFT_SIZE / 2
-        const ageMs = Math.max(0, (this.totalBytesRead / 4 - centerSample) / SAMPLE_RATE) * 1000
+        const ageMs = Math.max(0, (this.totalBytesRead / 4 - centerSample) / DEFAULT_SAMPLE_RATE) * 1000
         this.frameSeq += 1
         this.latestFrame = {
           bands,
           rms: computeRms(frameSamples),
+          peak,
+          clipped: peak >= 0.98,
+          sampleRate: DEFAULT_SAMPLE_RATE,
           kick,
           sustain,
           seq: this.frameSeq,
@@ -290,30 +372,35 @@ export class VisualizerService {
         this.bufferStartSample += HOP_SIZE
       }
     })
-    proc.on('error', () => this.handleExit())
-    proc.on('exit', () => this.handleExit())
+    proc.on('error', () => this.handleExit(proc))
+    proc.on('exit', () => this.handleExit(proc))
 
     this.sendTimer = setInterval(() => {
-      if (this.latestFrame && !this.stopped) {
+      if (this.proc === proc && this.latestFrame && !this.stopped) {
         this.onFrame({ ...this.latestFrame, sentAtMs: Date.now() })
       }
     }, SEND_INTERVAL_MS)
   }
 
-  private handleExit(): void {
-    if (this.stopped) return
-    this.stopped = true
+  private handleExit(proc: ChildProcess): void {
+    // Veralteter Prozess (z. B. nach restart/stop): nur ignorieren, damit
+    // dessen spätes 'exit' nie den neuen Capture-Job abräumt.
+    if (this.proc !== proc) return
     this.proc = null
     if (this.sendTimer) {
       clearInterval(this.sendTimer)
       this.sendTimer = null
     }
+    if (this.stopped) return
     // Einmalig Stille melden, damit der Renderer die Balken absenkt.
     const now = Date.now()
     this.frameSeq += 1
     this.onFrame({
       bands: new Array(BAND_COUNT).fill(0),
       rms: 0,
+      peak: 0,
+      clipped: false,
+      sampleRate: DEFAULT_SAMPLE_RATE,
       kick: 0,
       sustain: {
         bass: { energy: 0, flatness: 1, crest: 0, peakFreq: 0 },
@@ -324,20 +411,32 @@ export class VisualizerService {
       captureTsMs: now,
       sentAtMs: now
     })
+    // Unerwarteter ffmpeg-Abbruch (z. B. Sink-Wechsel): nach kurzer Pause
+    // automatisch neu verbinden, statt dauerhaft im Ambient-Fallback zu bleiben.
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      if (!this.stopped && !this.proc) void this.start()
+    }, 3000)
   }
 
   stop(): void {
     this.stopped = true
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
     if (this.sendTimer) {
       clearInterval(this.sendTimer)
       this.sendTimer = null
     }
+    const proc = this.proc
+    this.proc = null
     try {
-      this.proc?.kill('SIGTERM')
+      proc?.kill('SIGTERM')
     } catch {
       // bereits beendet
     }
-    this.proc = null
     this.buffer = Buffer.alloc(0)
   }
 

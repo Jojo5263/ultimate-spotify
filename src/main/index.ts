@@ -65,6 +65,7 @@ const DEFAULT_SETTINGS: Settings = {
   visualPresetPalette: 'neon',
   visualMaxFigures: 8,
   visualReducedMotion: undefined,
+  visualSyncDebug: false,
   visualFigureSet: '',
   mainLyricsEnabled: true,
   autoFadeEnabled: true,

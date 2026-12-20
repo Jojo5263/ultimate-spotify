@@ -1,5 +1,6 @@
 import type { SustainFrameData } from '@shared/types'
 import { clamp01, clampVisualOffsetMs, clampFixedBpm, clampReactionsPerBeat, clampVisualSensitivity } from './config.ts'
+import { expApproach } from './physics.ts'
 
 /**
  * AudioReactiveEngine – UI-entkoppelte Analyse-Schicht über den 24
@@ -10,13 +11,15 @@ import { clamp01, clampVisualOffsetMs, clampFixedBpm, clampReactionsPerBeat, cla
  *           Sub-Bass/Bass/Mitten/Höhen/Energie (Attack/Release-gehüllt),
  *           Beat (adaptiver Onset + Cooldown), BPM-Schätzung, Lyrics-Impuls.
  *
- * Sync-Offset: positives `offsetMs` verzögert die Visuals über einen
- * Ringpuffer (Ausgleich für Audio-Latenz, z. B. Bluetooth). Negativ wird
- * auf 0 geklemmt (Zukunft ist nicht darstellbar) – der Reglerbereich
- * bleibt trotzdem -500..+500 ms wie in den Einstellungen spezifiziert.
+ * Sync-Offset: positives `offsetMs` verzögert Features, Onset-Fälligkeit
+ * und Beat-Grid-Clock über denselben Ringpuffer (Ausgleich für Audio-
+ * Latenz, z. B. Bluetooth). Negative Werte schieben die visuelle Uhr/
+ * Fälligkeit entsprechend vor (Feature-Sampling nutzt dann den neuesten
+ * Frame, mehr Zukunft ist nicht darstellbar).
  *
- * Fallback: Kein/zu leises Live-Signal → sanfte Ambient-Bewegung im
- * geschätzten Tempo, weich übergeblendet (kein Einfrieren, kein Sprung).
+ * Fallback: Nur wenn überhaupt keine Live-Frames ankommen, läuft eine
+ * sanfte Ambient-Bewegung im geschätzten Tempo. Stille bei aktiver
+ * Live-Quelle bleibt live/leise (kein erfundener Beat in Intros/Pausen).
  */
 
 export type BandFeatures = {
@@ -29,9 +32,9 @@ export type BandFeatures = {
 }
 
 export type AudioState = BandFeatures & {
-  /** Beat in diesem Update ausgelöst (Live-Onset oder Ambient-Takt). */
+  /** Beat in diesem Update ausgelöst (Live-Kick oder Ambient-Takt). */
   beat: boolean
-  /** Laufende Beat-Zählung (monoton) – Szenen triggern pro neuem Wert. */
+  /** Ausgelieferte Beat-Zählung (erst bei Fälligkeit inkl. Sync-Offset). */
   beatCount: number
   /** Abklingender Beat-Impuls 0..1 (1 = gerade Beat). */
   beatPulse: number
@@ -41,6 +44,8 @@ export type AudioState = BandFeatures & {
   beatFloat: number
   /** Position des letzten Beats im 4/4-Takt (0 = Downbeat). */
   barBeat: number
+  /** Kontinuierlicher Taktfortschritt im 4/4-Takt 0..1 (0 = Downbeat). */
+  barPhase: number
   /** In diesem Update fiel ein Downbeat (Beat 1 des Takts). */
   isDownbeat: boolean
   /** Abklingender Downbeat-Impuls 0..1 (tau ≈260 ms). */
@@ -51,8 +56,10 @@ export type AudioState = BandFeatures & {
   impactPulse: number
   /** Drop in diesem Update erkannt (Energie-Sprung nach ruhiger Passage). */
   drop: boolean
-  /** Abklingende Drop-Intensität 0..1 (tau ≈900 ms) – für Bursts/Zoom-Explosionen. */
+  /** Abklingende Drop-Intensität 0..1 (tau ≈900 ms) – für Regie/Farbakzent. */
   dropPulse: number
+  /** Kurzer Drop-Schockimpuls 0..1 (max. ~300 ms, ein aggressiver Hero-Effekt). */
+  dropShockPulse: number
   /** Ruhige Passage 0..1 (1 = Breakdown, langanhaltend wenig Energie). */
   calm: number
   /** Zähler der getakteten Auslöser (berücksichtigt die Taktteilung). */
@@ -63,6 +70,38 @@ export type AudioState = BandFeatures & {
   triggerFloat: number
   /** Sicherheit des Phase-Trackers 0..1 (1 = Beat-Anker sitzt exakt). */
   phaseConfidence: number
+  /** Sicherheit der BPM-Schätzung aus Kick-Intervallen 0..1. */
+  bpmConfidence: number
+  /** Getrennte Onset-Detektoren (Kick/Snare/Hat) mit eigenen Cooldowns. */
+  kick: boolean
+  kickCount: number
+  kickPulse: number
+  snare: boolean
+  snareCount: number
+  snarePulse: number
+  /** Seltener Top-Snare-Akzent (Cooldown ≥1,2 s, nie parallel zum Drop-Hero). */
+  snareAccentPulse: number
+  hat: boolean
+  hatCount: number
+  hatPulse: number
+  /** Makro-Energie (langsamer Verlauf) und Phrasen-Fortschritt 0..1. */
+  macroEnergy: number
+  buildProgress: number
+  songState: 'quiet' | 'verse' | 'build' | 'drop'
+  barIndex: number
+  phraseIndex: number
+  phraseProgress: number
+  /** Deterministischer globaler Bewegungsvektor (pro Taktphrase). */
+  flowAngle: number
+  flowX: number
+  flowY: number
+  /** True solange ein aggressiver Hero-Effekt (Drop-Schock/Snare-Akzent) läuft. */
+  heroActive: boolean
+  /** Diagnose: zuletzt empfangener Live-Frame (Quelle/Rate/RMS/Peak). */
+  inputRms: number
+  inputPeak: number
+  inputClipped: boolean
+  sampleRate: number
   /** Aktuell wird ein Ton gehalten (irgendeines der Sustain-Bänder). */
   isHolding: boolean
   /** Haltende Energie pro Band 0..1. */
@@ -101,6 +140,22 @@ export type AudioState = BandFeatures & {
 function smooth01(x: number): number {
   const t = Math.max(0, Math.min(1, x))
   return t * t * (3 - 2 * t)
+}
+
+/**
+ * Fallback-Rauschheueristik, wenn ein Frame keine Sustain-Regionen mit
+ * Spectral Flatness/Crest enthält: breitbandig gefüllte Bänder (Sub/Bass/
+ * Mitten/Höhen ähnlich hoch) gelten als Rauschen, nicht als Onset.
+ */
+function featuresLookBroadbandNoise(f: BandFeatures): boolean {
+  if (f.energy < 0.2) return false
+  const values = [f.sub, f.bass, f.mid, f.high]
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  if (max < 0.12 || min / max < 0.5) return false
+  const mean = values.reduce((a, b) => a + b, 0) / values.length
+  const geo = Math.pow(values.reduce((a, b) => a * Math.max(b, 1e-6), 1), 1 / values.length)
+  return geo / mean > 0.78
 }
 
 export const SILENCE_ENERGY = 0.02
@@ -437,12 +492,12 @@ export class SustainTracker {
       if (this.pitchSlow === 0) this.pitchSlow = rawNorm
       this.pitchSlow += (rawNorm - this.pitchSlow) * (1 - Math.exp(-dtSec / 0.8))
       const dev = rawNorm - this.pitchSlow
-      this.pitchVar += (dev * dev - this.pitchVar) * 0.05
+      this.pitchVar += (dev * dev - this.pitchVar) * (1 - Math.exp(-dtSec / 0.5))
       if (this.ampSlow === 0) this.ampSlow = intensity
       this.ampSlow += (intensity - this.ampSlow) * (1 - Math.exp(-dtSec / 0.8))
       const ampDev = Math.abs(intensity - this.ampSlow) / (this.ampSlow + 0.15)
       const target = clamp01(Math.max(Math.sqrt(this.pitchVar) * 36, ampDev * 1.1))
-      this.vibrato += (target - this.vibrato) * 0.08
+      this.vibrato += (target - this.vibrato) * (1 - Math.exp(-dtSec / 0.25))
     } else {
       this.vibrato *= Math.exp(-dtSec / 0.3)
       this.pitchSlow = rawNorm
@@ -450,9 +505,10 @@ export class SustainTracker {
       this.ampSlow = intensity
     }
 
-    const tail = isHolding
-      ? 1
-      : this.lastReleaseAt > -1e8
+    // Nachhall nur nach dem Loslassen (während des Holds trägt die
+    // Hold-Energie selbst; kein doppeltes Anheben).
+    const tail =
+      !isHolding && this.lastReleaseAt > -1e8
         ? this.lastReleaseIntensity * Math.exp(-(nowMs - this.lastReleaseAt) / 500)
         : 0
 
@@ -483,7 +539,7 @@ export class SustainTracker {
   sample(nowMs: number, offsetMs: number): HoldSnapshot {
     const snaps = this.snapshots
     if (snaps.length === 0) return { ...EMPTY_SNAPSHOT, t: nowMs }
-    const target = nowMs - Math.max(0, offsetMs)
+    const target = nowMs - offsetMs
     let idx = snaps.length - 1
     while (idx > 0 && snaps[idx].t > target) idx -= 1
     const a = snaps[idx]
@@ -518,6 +574,145 @@ export type AudioEngineOptions = {
   beatCooldownMs?: number
 }
 
+export type FrameMeta = {
+  sampleRate?: number
+  peak?: number
+  clipped?: boolean
+}
+
+export type DebugFilter = 'all' | 'kick' | 'sustain' | 'beat-grid'
+
+/**
+ * Schwellen/Hysterese der getrennten Onset-Detektoren (exportiert für
+ * Debug/Report/Tests). Jeder Detektor braucht positiven Flux über dem
+ * lokalen Mittel + Hard-Floor und hält seine Refractory-Period ein.
+ */
+export const ONSET_CONFIG = {
+  kick: { refractoryMs: 240, fastTempoFraction: 0.55, fluxFloor: 0.11, levelFloor: 0.14 },
+  snare: { refractoryMs: 200, fluxFloor: 0.15, levelFloor: 0.14 },
+  hat: { refractoryMs: 75, fluxFloor: 0.1, levelFloor: 0.12 },
+  subGridConfidence: 0.7,
+  snareAccentCooldownMs: 1200,
+  snareAccentMaxMs: 300,
+  dropShockMs: 300
+} as const
+
+const DEFAULT_ANALYSIS_SAMPLE_RATE = 22050
+
+type PendingBeat = {
+  t: number
+  barBeat: number
+  impact: number
+  gated: boolean
+  periodMs: number
+}
+
+type DueEvent = {
+  t: number
+  impact: number
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[Math.floor(sorted.length / 2)]
+}
+
+/**
+ * Isolationsfilter für das Sync-Debug-Overlay: blendet im selben
+ * Frame-Snapshot alles außer der gewählten Schicht aus (pure Funktion).
+ */
+export function applyDebugFilter(state: AudioState, filter: DebugFilter): AudioState {
+  if (filter === 'all') return state
+  const quietOnsets: Partial<AudioState> = {
+    kick: false,
+    snare: false,
+    hat: false,
+    kickPulse: 0,
+    snarePulse: 0,
+    snareAccentPulse: 0,
+    hatPulse: 0,
+    beat: false,
+    beatPulse: 0,
+    triggerPulse: 0,
+    impactPulse: 0,
+    downbeatPulse: 0,
+    isDownbeat: false,
+    drop: false,
+    dropPulse: 0,
+    dropShockPulse: 0,
+    heroActive: false
+  }
+  const quietHolds: Partial<AudioState> = {
+    isHolding: false,
+    bassHold: 0,
+    leadHold: 0,
+    padHold: 0,
+    holdIntensity: 0,
+    holdDurationMs: 0,
+    holdTension: 0,
+    holdVibrato: 0,
+    holdReleasePulse: 0,
+    holdReleased: false,
+    holdTail: 0
+  }
+  if (filter === 'kick') {
+    return {
+      ...state,
+      ...quietHolds,
+      snare: false,
+      snarePulse: 0,
+      snareAccentPulse: 0,
+      hat: false,
+      hatPulse: 0,
+      // Nur Kick: Beat-Grid-/Trigger-Pulse und Holds bleiben stumm.
+      beat: false,
+      beatPulse: 0,
+      triggerPulse: 0,
+      impactPulse: 0,
+      downbeatPulse: 0,
+      isDownbeat: false,
+      drop: false,
+      dropPulse: 0,
+      dropShockPulse: 0,
+      heroActive: false
+    }
+  }
+  if (filter === 'sustain') {
+    return {
+      ...state,
+      ...quietOnsets,
+      kick: false,
+      kickPulse: 0,
+      snare: false,
+      snarePulse: 0,
+      snareAccentPulse: 0,
+      hat: false,
+      hatPulse: 0,
+      beat: false,
+      beatPulse: 0,
+      triggerPulse: 0
+    }
+  }
+  // beat-grid: nur Clock/Beat-Raster, keinerlei Kick/Snare/Hat/Hold/Drop
+  return {
+    ...state,
+    ...quietHolds,
+    kick: false,
+    kickPulse: 0,
+    snare: false,
+    snarePulse: 0,
+    snareAccentPulse: 0,
+    hat: false,
+    hatPulse: 0,
+    impactPulse: 0,
+    drop: false,
+    dropPulse: 0,
+    dropShockPulse: 0,
+    heroActive: false
+  }
+}
+
 export class AudioReactiveEngine {
   private offsetMs = 0
   private readonly attackSec: number
@@ -528,17 +723,26 @@ export class AudioReactiveEngine {
   private env: BandFeatures = emptyFeatures()
 
   private lastPushAt = -Infinity
-  private silentSince: number | null = null
   private liveWeight = 0
 
   private prevRaw: BandFeatures | null = null
-  private fluxWindow: number[] = []
-  private subFluxWindow: number[] = []
-  private lastBeatAt = -Infinity
-  private beatCount = 0
+  private prevKick: number | null = null
+  private kickFluxWindow: number[] = []
+  private snareFluxWindow: number[] = []
+  private hatFluxWindow: number[] = []
+
+  private lastKickRawAt = -Infinity
+  private lastSnareRawAt = -Infinity
+  private lastHatRawAt = -Infinity
+  private rawKickCount = 0
+  private kickCount = 0
+  private rawBarBeatCount = 0
   private beatIntervals: number[] = []
   private bpmSmooth: number | null = null
-  private pendingBeats: Array<{ t: number; barBeat: number; impact: number; gated: boolean }> = []
+  private bpmConfidence = 0
+  private pendingBeats: PendingBeat[] = []
+  private pendingSnares: DueEvent[] = []
+  private pendingHats: DueEvent[] = []
 
   // Nutzer-Variablen: Reaktionen pro Beat, Empfindlichkeit, Fest-Tempo.
   private reactionsPerBeat = 1
@@ -548,16 +752,25 @@ export class AudioReactiveEngine {
   private sensitivity = 1
   private fixedBpm = 0
   private triggerCount = 0
+  private lastTriggerDueAt = -Infinity
   private lastTriggerAt = -Infinity
-  private triggerDueAt = -Infinity
 
-  // PLL-Phasenanker (Audio-Zeitskala) + dedizierte Kick-Hüllkurve.
+  private beatCount = 0
   private lastBeatDueAt = -Infinity
+  private lastKickDueAt = -Infinity
+  private lastSnareDueAt = -Infinity
+  private lastHatDueAt = -Infinity
+  private lastSnareAccentAt = -Infinity
+  private snareCount = 0
+  private hatCount = 0
+  private lastBarBeat = 0
+  private lastImpact = 0
+  private lastDownbeatAt = -Infinity
+
+  // PLL-Phasenanker (Audio-Zeitskala, bereits um den Offset verzögert).
   private phaseAnchorAt = -Infinity
   private gatedAnchorAt = -Infinity
   private phaseConfidence = 0
-  private kickWindow: number[] = []
-  private prevKick: number | null = null
 
   // Sustain-Tracking (haltende Töne) + Lyrics-Zusatzsignal.
   private readonly tracker = new SustainTracker()
@@ -566,10 +779,7 @@ export class AudioReactiveEngine {
   private lyricHoldSmooth = 0
 
   // Takt-/Techno-Erweiterungen: 4/4-Bar, Impact, Drop/Breakdown.
-  private barBeatCount = 0
-  private lastBarBeat = 0
-  private lastImpact = 0
-  private lastDownbeatAt = -Infinity
+  private lastDownbeatAtRaw = -Infinity
   private shortEnergy = 0
   private longEnergy = 0
   private calmSmooth = 0
@@ -578,25 +788,64 @@ export class AudioReactiveEngine {
   private dropStrength = 0
   private startedAtMs: number | null = null
 
+  // Deterministischer globaler Flow (nur an Takt-/Phrasengrenzen gedreht).
+  private flowX = 1
+  private flowY = 0
+  private flowAngle = 0
+  private ambientBarBeat = 0
+
+  // Diagnose des letzten Roh-Frames (für Sync-Debug-Overlay).
+  private lastInputRms = 0
+  private lastInputPeak = 0
+  private lastInputClipped = false
+  private sampleRate = DEFAULT_ANALYSIS_SAMPLE_RATE
+
   private lyricPulseAt = -Infinity
   private lastUpdateAt: number | null = null
   private lastAmbientBeatIdx = -1
+  private lastExplicitNoise = false
+  /** Manueller 1/2-Beat-Nudge (0 oder 0.5) für die Beat-Grid-Phase. */
+  private beatShiftBeats = 0
 
   constructor(options: AudioEngineOptions = {}) {
     this.offsetMs = clampVisualOffsetMs(options.offsetMs)
     this.attackSec = options.attackSec ?? 0.045
     this.releaseSec = options.releaseSec ?? 0.28
-    this.beatCooldownMs = options.beatCooldownMs ?? 160
+    this.beatCooldownMs = options.beatCooldownMs ?? ONSET_CONFIG.kick.refractoryMs
   }
 
   setOffsetMs(ms: number): void {
-    this.offsetMs = clampVisualOffsetMs(ms)
+    const next = clampVisualOffsetMs(ms)
+    const delta = next - this.offsetMs
+    if (delta === 0) return
+    this.offsetMs = next
+    // Laufende Fälligkeiten und Phasenanker verschieben, damit ein Regler-
+    // Wechsel sofort auf derselben Audio-Zeitachse bleibt (kein Doppel-Beat).
+    const shift = (events: Array<{ t: number }>): void => {
+      for (const ev of events) ev.t += delta
+      events.sort((a, b) => a.t - b.t)
+    }
+    shift(this.pendingBeats)
+    shift(this.pendingSnares)
+    shift(this.pendingHats)
+    this.phaseAnchorAt += delta
+    this.gatedAnchorAt += delta
+    this.lastBeatDueAt += delta
+    this.lastKickDueAt += delta
+    this.lastSnareDueAt += delta
+    this.lastHatDueAt += delta
+    this.lastTriggerDueAt += delta
+    this.lastSnareAccentAt += delta
+    this.lastDownbeatAt += delta
+    this.lastDownbeatAtRaw += delta
+    this.lastDropAt += delta
+    this.dropStartedAt += delta
   }
 
   /**
    * Reaktionen pro Beat (0.25–4): 0.25 = nur Downbeat, 1 = jeder Beat,
-   * 2 = Halbe/1/8, 4 = 1/16. Sub-Beat-Trigger (>1) werden aus der
-   * vorhergesagten Phase geplant, nicht auf Onsets gewartet.
+   * 2/4 = zusätzliche Sub-Beat-Impulse aus dem Beat-Grid (nur bei
+   * gesicherter BPM-Confidence ≥0.7 oder festem Tempo).
    */
   setReactionsPerBeat(value: number): void {
     this.reactionsPerBeat = clampReactionsPerBeat(value)
@@ -625,59 +874,104 @@ export class AudioReactiveEngine {
     return this.fixedBpm > 0 ? this.fixedBpm : (this.bpmSmooth ?? 116)
   }
 
+  /** Aktuelle Viertelnote in ms (effektives Tempo). */
+  private quarterMs(): number {
+    return 60000 / Math.max(1, this.effectiveBpm())
+  }
+
   get offset(): number {
     return this.offsetMs
   }
 
+  /** Roh erkannte Kicks (für Kompatibilität/Diagnose). */
   get beatTotal(): number {
-    return this.beatCount
+    return this.rawKickCount
+  }
+
+  get bpmConfidenceNow(): number {
+    return this.fixedBpm > 0 ? 1 : clamp01(this.bpmConfidence)
   }
 
   reset(): void {
     this.history = []
     this.env = emptyFeatures()
     this.lastPushAt = -Infinity
-    this.silentSince = null
-    // liveWeight bleibt erhalten: kein Ambient-Blip bei jedem Songwechsel,
-    // die Blendung bewegt sich danach aus den neuen Frames weiter.
+    // liveWeight bleibt erhalten: kein Ambient-Blip bei jedem Songwechsel.
     this.prevRaw = null
-    this.fluxWindow = []
-    this.subFluxWindow = []
-    this.lastBeatAt = -Infinity
-    this.beatCount = 0
+    this.prevKick = null
+    this.kickFluxWindow = []
+    this.snareFluxWindow = []
+    this.hatFluxWindow = []
+    this.lastKickRawAt = -Infinity
+    this.lastSnareRawAt = -Infinity
+    this.lastHatRawAt = -Infinity
+    this.rawKickCount = 0
+    this.kickCount = 0
+    this.rawBarBeatCount = 0
     this.beatIntervals = []
     this.bpmSmooth = null
+    this.bpmConfidence = 0
     this.pendingBeats = []
+    this.pendingSnares = []
+    this.pendingHats = []
     this.triggerCount = 0
+    this.lastTriggerDueAt = -Infinity
     this.lastTriggerAt = -Infinity
-    this.triggerDueAt = -Infinity
     this.gatedAcc = 1 - this.reactionsPerBeat
     this.lastSubIdx = -1
     this.lastSubBeatCount = -1
+    this.beatCount = 0
     this.lastBeatDueAt = -Infinity
+    this.lastKickDueAt = -Infinity
+    this.lastSnareDueAt = -Infinity
+    this.lastHatDueAt = -Infinity
+    this.lastSnareAccentAt = -Infinity
+    this.snareCount = 0
+    this.hatCount = 0
+    this.lastBarBeat = 0
+    this.lastImpact = 0
+    this.lastDownbeatAt = -Infinity
     this.phaseAnchorAt = -Infinity
     this.gatedAnchorAt = -Infinity
     this.phaseConfidence = 0
-    this.kickWindow = []
-    this.prevKick = null
     this.tracker.reset()
     this.consumedReleaseSeq = 0
     this.lyricHoldTarget = false
     this.lyricHoldSmooth = 0
-    this.barBeatCount = 0
-    this.lastBarBeat = 0
-    this.lastImpact = 0
-    this.lastDownbeatAt = -Infinity
+    this.lastDownbeatAtRaw = -Infinity
     this.shortEnergy = 0
     this.longEnergy = 0
     this.calmSmooth = 0
     this.lastDropAt = -Infinity
     this.dropStartedAt = -Infinity
     this.dropStrength = 0
+    this.flowX = 1
+    this.flowY = 0
+    this.flowAngle = 0
+    this.ambientBarBeat = 0
     this.startedAtMs = null
     this.lyricPulseAt = -Infinity
     this.lastUpdateAt = null
     this.lastAmbientBeatIdx = -1
+    this.lastExplicitNoise = false
+    this.beatShiftBeats = 0
+    this.lastInputRms = 0
+    this.lastInputPeak = 0
+    this.lastInputClipped = false
+  }
+
+  /**
+   * Manueller Nudge um +1/2 Beat: verschiebt die Beat-Grid-Phase (und damit
+   * Shader/Clock) dauerhaft um eine halbe Viertelnote, ohne Onset-/BPM-
+   * Erkennung zu verändern. Erneuter Aufruf flip zurück (Modulo 1).
+   */
+  nudgeHalfBeat(): void {
+    this.beatShiftBeats = (this.beatShiftBeats + 0.5) % 1
+  }
+
+  /** Aktueller Phasen-Nudge in Beats (0 oder 0.5). */
+  get halfBeatNudge(): number {
+    return this.beatShiftBeats
   }
 
   /** Lyrics-Zeilenwechsel als dezenten Impuls an die Szenen melden. */
@@ -691,19 +985,33 @@ export class AudioReactiveEngine {
   }
 
   /**
-   * Neuen Audio-Frame einspeisen. Beat-Erkennung läuft hier auf der
-   * (undelayed) Rohsequenz; der erkannte Beat wird um den Sync-Offset
-   * verschoben in die Warteschlange gelegt.
+   * Neuen Audio-Frame einspeisen. Onset-Erkennung läuft auf der Rohsequenz
+   * (Aufnahmezeit), die Fälligkeit der Events wird um den Sync-Offset
+   * verzögert in die Warteschlange gelegt. Features/Holds werden in
+   * `update()` mit exakt demselben Offset gesampelt.
    */
   pushFrame(
     bands: number[] | undefined | null,
     rms: number | undefined,
     nowMs: number,
     kickLevel?: number,
-    sustain?: SustainFrameData
+    sustain?: SustainFrameData,
+    meta?: FrameMeta
   ): void {
     const features = bandsToFeatures(bands, rms)
     this.lastPushAt = nowMs
+    this.lastInputRms = features.rms
+    if (meta) {
+      if (typeof meta.sampleRate === 'number' && Number.isFinite(meta.sampleRate) && meta.sampleRate > 0) {
+        this.sampleRate = meta.sampleRate
+      }
+      if (typeof meta.peak === 'number' && Number.isFinite(meta.peak)) this.lastInputPeak = Math.max(0, meta.peak)
+      this.lastInputClipped = Boolean(meta.clipped) || this.lastInputPeak >= 0.98
+    } else {
+      this.lastInputPeak = Math.max(this.lastInputPeak * 0.9, features.rms)
+      if (this.lastInputPeak >= 0.98) this.lastInputClipped = true
+    }
+
     this.history.push({ t: nowMs, f: features })
     this.pruneHistory(nowMs)
     this.tracker.push(
@@ -713,74 +1021,109 @@ export class AudioReactiveEngine {
       nowMs
     )
 
-    if (features.energy > SILENCE_ENERGY) {
-      this.silentSince = null
-    } else if (this.silentSince === null) {
-      this.silentSince = nowMs
-    }
+    const broadbandNoise = sustain
+      ? [sustain.bass, sustain.lead, sustain.pad].every((r) => r.flatness > 0.82 && r.crest < 2.6)
+      : featuresLookBroadbandNoise(features)
+    this.lastExplicitNoise = broadbandNoise
+    const tFactor = this.thresholdFactor()
+    // Signierter Offset: positiv = später (Ringpuffer), negativ = früher.
+    const delay = this.offsetMs
 
     if (this.prevRaw) {
-      const flux =
-        Math.max(0, features.bass - this.prevRaw.bass) +
-        0.7 * Math.max(0, features.energy - this.prevRaw.energy)
-      this.fluxWindow.push(flux)
-      if (this.fluxWindow.length > FLUX_WINDOW) this.fluxWindow.shift()
-
-      // Separater Kick-Kanal: nur Sub-Bass-Anstieg. Im Techno ist die
-      // Kickdrum (20–70 Hz) das verlässlichste Takt-Signal – sie feuert
-      // auch dann, wenn der gemischte Flux noch unter seiner Schwelle liegt.
-      const subFlux =
-        Math.max(0, features.sub - this.prevRaw.sub) +
-        0.5 * Math.max(0, features.bass - this.prevRaw.bass)
-      this.subFluxWindow.push(subFlux)
-      if (this.subFluxWindow.length > FLUX_WINDOW) this.subFluxWindow.shift()
-
-      const tFactor = this.thresholdFactor()
-      const threshold = this.adaptiveThreshold(this.fluxWindow) * tFactor
-      const kickThreshold = this.adaptiveThreshold(this.subFluxWindow, 0.9) * tFactor
-      const generalHit = flux > threshold && flux > 0.035 && features.bass > 0.06
-      const kickHit = subFlux > kickThreshold && subFlux > 0.04 && features.sub > 0.07
-
-      // Dedizierte Kick-Hüllkurve (vom Main-Prozess pro Frame): eigener
-      // Flux-Kanal, deutlich zeitnäher als die Band-Ableitung.
-      let kickEnvHit = false
-      let kickEnvFlux = 0
+      // --- KICK (40–110 Hz): Sub-/Bass-Flux + dedizierte Kick-Hüllkurve ---
+      const derivedKickRise =
+        Math.max(0, features.sub - this.prevRaw.sub) + 0.5 * Math.max(0, features.bass - this.prevRaw.bass)
+      let kickNow: number | null = null
+      let kickEnvRise = 0
       if (kickLevel !== undefined && Number.isFinite(kickLevel)) {
-        const kick = clamp01(kickLevel)
-        if (this.prevKick !== null) {
-          kickEnvFlux = Math.max(0, kick - this.prevKick)
-          this.kickWindow.push(kickEnvFlux)
-          if (this.kickWindow.length > FLUX_WINDOW) this.kickWindow.shift()
-          const kickEnvThreshold = this.adaptiveThreshold(this.kickWindow, 0.9) * tFactor
-          kickEnvHit = kickEnvFlux > kickEnvThreshold && kick > 0.15
-        }
-        this.prevKick = kick
+        kickNow = clamp01(kickLevel)
+        if (this.prevKick !== null) kickEnvRise = Math.max(0, kickNow - this.prevKick)
+        this.prevKick = kickNow
+      }
+      const kickRise = Math.max(derivedKickRise, kickEnvRise * 1.25)
+      this.kickFluxWindow.push(kickRise)
+      if (this.kickFluxWindow.length > FLUX_WINDOW) this.kickFluxWindow.shift()
+
+      const kickThreshold = this.adaptiveThreshold(this.kickFluxWindow, 1.15) * tFactor
+      const kickStrong =
+        kickNow !== null
+          ? kickNow > ONSET_CONFIG.kick.levelFloor
+          : features.sub > 0.16 && features.sub > features.mid * 1.05
+      const kickFluxOk =
+        !broadbandNoise &&
+        kickRise > kickThreshold &&
+        kickRise > ONSET_CONFIG.kick.fluxFloor &&
+        features.energy > 0.06 &&
+        kickStrong
+      const quarter = this.bpmSmooth !== null ? 60000 / this.bpmSmooth : 0
+      const kickCooldown = Math.max(
+        ONSET_CONFIG.kick.refractoryMs,
+        this.beatCooldownMs,
+        quarter > 0 ? quarter * ONSET_CONFIG.kick.fastTempoFraction : 0
+      )
+      if (kickFluxOk && nowMs - this.lastKickRawAt >= kickCooldown) {
+        const impact = clamp01(Math.max(kickRise, derivedKickRise, kickEnvRise) * 1.35)
+        this.registerRawKick(nowMs, impact, delay)
       }
 
-      const sinceBeat = nowMs - this.lastBeatAt
-      if ((generalHit || kickHit || kickEnvHit) && sinceBeat >= this.beatCooldownMs) {
-        const impact = clamp01(Math.max(flux, subFlux * 1.25, kickEnvFlux * 1.6) * 1.3)
-        this.registerBeat(nowMs, true, impact, false)
+      // --- SNARE / CLAP: positiver Mitten-Flux über lokalem Mittel ---
+      const snareRise = Math.max(0, features.mid - this.prevRaw.mid)
+      this.snareFluxWindow.push(snareRise)
+      if (this.snareFluxWindow.length > FLUX_WINDOW) this.snareFluxWindow.shift()
+      const snareThreshold = this.adaptiveThreshold(this.snareFluxWindow, 1.15) * tFactor
+      if (
+        !broadbandNoise &&
+        features.energy > 0.08 &&
+        features.mid > ONSET_CONFIG.snare.levelFloor &&
+        snareRise > snareThreshold &&
+        snareRise > ONSET_CONFIG.snare.fluxFloor &&
+        nowMs - this.lastSnareRawAt >= ONSET_CONFIG.snare.refractoryMs
+      ) {
+        this.lastSnareRawAt = nowMs
+        this.pendingSnares.push({ t: nowMs + delay, impact: clamp01(snareRise * 1.8) })
       }
+
+      // --- HI-HAT: nur echte Höhen-Transienten, kurze Refractory ---
+      const hatRise = Math.max(0, features.high - this.prevRaw.high)
+      this.hatFluxWindow.push(hatRise)
+      if (this.hatFluxWindow.length > FLUX_WINDOW) this.hatFluxWindow.shift()
+      const hatThreshold = this.adaptiveThreshold(this.hatFluxWindow, 1.15) * tFactor
+      if (
+        !broadbandNoise &&
+        features.energy > 0.05 &&
+        features.high > ONSET_CONFIG.hat.levelFloor &&
+        hatRise > hatThreshold &&
+        hatRise > ONSET_CONFIG.hat.fluxFloor &&
+        nowMs - this.lastHatRawAt >= ONSET_CONFIG.hat.refractoryMs
+      ) {
+        this.lastHatRawAt = nowMs
+        this.pendingHats.push({ t: nowMs + delay, impact: clamp01(hatRise * 1.6) })
+      }
+    } else if (kickLevel !== undefined && Number.isFinite(kickLevel)) {
+      this.prevKick = clamp01(kickLevel)
     }
     this.prevRaw = features
   }
 
-  private registerBeat(nowMs: number, enqueueDelayed: boolean, impact: number, fromAmbient: boolean): void {
-    if (!fromAmbient && this.lastBeatAt !== -Infinity) {
-      const intervalSec = (nowMs - this.lastBeatAt) / 1000
-      if (intervalSec >= 0.3 && intervalSec <= 1.6) {
+  private registerRawKick(nowMs: number, impact: number, delay: number): void {
+    if (!Number.isFinite(this.lastKickRawAt) || this.lastKickRawAt === -Infinity) {
+      // erster Kick: kein Intervall
+    } else {
+      const intervalSec = (nowMs - this.lastKickRawAt) / 1000
+      if (intervalSec >= 0.24 && intervalSec <= 1.6) {
         this.beatIntervals.push(intervalSec)
         if (this.beatIntervals.length > 8) this.beatIntervals.shift()
-        const sorted = [...this.beatIntervals].sort((a, b) => a - b)
-        const median = sorted[Math.floor(sorted.length / 2)]
-        const target = Math.max(50, Math.min(190, 60 / median))
+        const med = median(this.beatIntervals)
+        const target = Math.max(50, Math.min(190, 60 / med))
         this.bpmSmooth = this.bpmSmooth === null ? target : this.bpmSmooth + (target - this.bpmSmooth) * 0.35
+        this.recomputeBpmConfidence()
       }
     }
-    const barBeat = this.barBeatCount % 4
-    // Fraktionale Taktteilung: Akkumulator feuert im Mittel `reactionsPerBeat`
-    // mal pro Beat (bei ≥1 feuert jeder Beat; der Rest kommt aus Sub-Triggern).
+    this.lastKickRawAt = nowMs
+
+    const barBeat = this.rawBarBeatCount % 4
+    this.rawBarBeatCount += 1
+    this.rawKickCount += 1
     let gated: boolean
     if (this.reactionsPerBeat >= 1) {
       gated = true
@@ -789,26 +1132,25 @@ export class AudioReactiveEngine {
       gated = this.gatedAcc >= 1 - 1e-9
       if (gated) this.gatedAcc -= 1
     }
-    this.barBeatCount += 1
-    this.lastBarBeat = barBeat
-    this.lastImpact = clamp01(impact)
-    this.lastBeatAt = nowMs
-    this.beatCount += 1
-    if (enqueueDelayed) {
-      this.pendingBeats.push({
-        t: nowMs + Math.max(0, this.offsetMs),
-        barBeat,
-        impact: this.lastImpact,
-        gated
-      })
-    } else {
-      if (gated) {
-        this.triggerCount += 1
-        this.lastTriggerAt = nowMs
-        this.triggerDueAt = nowMs
-      }
-      if (barBeat === 0) this.lastDownbeatAt = nowMs
+    const periodMs = this.fixedBpm > 0 ? 60000 / this.fixedBpm : (this.bpmSmooth !== null ? 60000 / this.bpmSmooth : 500)
+    this.pendingBeats.push({ t: nowMs + delay, barBeat, impact, gated, periodMs })
+  }
+
+  private recomputeBpmConfidence(): void {
+    if (this.fixedBpm > 0) {
+      this.bpmConfidence = 1
+      return
     }
+    const n = this.beatIntervals.length
+    if (n === 0) {
+      this.bpmConfidence = 0
+      return
+    }
+    const med = median(this.beatIntervals)
+    const mad = this.beatIntervals.reduce((a, v) => a + Math.abs(v - med), 0) / n
+    const regularity = clamp01(1 - mad / (med * 0.12))
+    const sample = Math.min(1, n / 4)
+    this.bpmConfidence = clamp01(regularity * sample)
   }
 
   private adaptiveThreshold(w: number[], multiplier = 1.15): number {
@@ -855,7 +1197,7 @@ export class AudioReactiveEngine {
   private ambientFeatures(nowMs: number): BandFeatures {
     const t = nowMs / 1000
     const bpm = this.effectiveBpm()
-    const beatPhase = (t * bpm) / 60 % 1
+    const beatPhase = ((t * bpm) / 60) % 1
     const pulse = Math.pow(1 - beatPhase, 2.4)
     const bass = 0.22 + 0.5 * pulse + 0.06 * Math.sin(t * 0.7)
     return {
@@ -880,11 +1222,8 @@ export class AudioReactiveEngine {
   }
 
   /**
-   * PLL-artige Fortschreibung der Phasenanker: Der Anker folgt dem
-   * vorhergesagten Beat plus 70 % des gemessenen Fehlers – Detektions-
-   * jitter wird geglättet statt die Phase springen zu lassen. Die
-   * Confidence spiegelt, wie exakt die Beats auf dem vorhergesagten
-   * Raster lagen.
+   * PLL-artige Fortschreibung der Phasenanker (im verzögerten Audio-Zeit-
+   * raum): Anker folgt dem vorhergesagten Beat plus 70 % des Fehlers.
    */
   private advanceAnchors(dueAt: number, gated: boolean, periodMs: number, isBeat: boolean): void {
     if (isBeat) {
@@ -911,25 +1250,30 @@ export class AudioReactiveEngine {
     }
   }
 
+  /** Können freie Sub-Beat-Clock-Trigger sicher laufen? */
+  private canRunSubGrid(): boolean {
+    return this.fixedBpm > 0 || clamp01(this.bpmConfidence) >= ONSET_CONFIG.subGridConfidence
+  }
+
   update(nowMs: number): AudioState {
     if (this.startedAtMs === null) this.startedAtMs = nowMs
-    const dtMs = this.lastUpdateAt === null ? 16 : nowMs - this.lastUpdateAt
+    const dtMs = this.lastUpdateAt === null ? 16 : Math.max(0, nowMs - this.lastUpdateAt)
     this.lastUpdateAt = nowMs
-    const dt = Math.max(0.001, Math.min(0.1, dtMs / 1000))
+    // Ein zentraler Snapshot pro rAF – dt hart auf 50 ms geklemmt.
+    const dt = Math.max(0.001, Math.min(0.05, dtMs / 1000))
     this.pruneHistory(nowMs)
 
-    const delay = Math.max(0, this.offsetMs)
+    const delay = this.offsetMs
     const delayed = this.sampleAt(nowMs - delay)
 
     const recentFrame = nowMs - this.lastPushAt < 1500
-    const silentLong = this.silentSince !== null && nowMs - this.silentSince > 1500
-    const liveTarget = recentFrame && delayed !== null && !silentLong ? 1 : 0
-    const blendStep = Math.min(1, dt / 0.8)
+    const liveTarget = recentFrame ? 1 : 0
+    const blendStep = 1 - Math.exp(-dt / 0.8)
     this.liveWeight += (liveTarget - this.liveWeight) * blendStep
     if (this.liveWeight < 0.001) this.liveWeight = 0
     if (this.liveWeight > 0.999) this.liveWeight = 1
 
-    const ambient = this.ambientFeatures(nowMs)
+    const ambient = this.ambientFeatures(nowMs - delay)
     const live = delayed ?? emptyFeatures()
     const w = this.liveWeight
     const target: BandFeatures = {
@@ -941,9 +1285,14 @@ export class AudioReactiveEngine {
       rms: ambient.rms + (live.rms - ambient.rms) * w
     }
 
+    // Attack schnell; Release weich und an die Viertelnote (BPM) gekoppelt,
+    // damit die Hüllkurve bei schnellem Tempo nicht über die nächste Kick
+    // hinweg hängen bleibt und bei langsamem Tempo musikalisch ausklingt.
+    const quarterForRelease = 60000 / Math.max(1, this.effectiveBpm())
+    const bpmReleaseSec = Math.max(0.12, Math.min(0.6, this.releaseSec * (quarterForRelease / 500)))
     const keys: (keyof BandFeatures)[] = ['sub', 'bass', 'mid', 'high', 'energy', 'rms']
     for (const key of keys) {
-      const tau = target[key] > this.env[key] ? this.attackSec : this.releaseSec
+      const tau = target[key] > this.env[key] ? this.attackSec : bpmReleaseSec
       const k = 1 - Math.exp(-dt / tau)
       this.env[key] = clamp01(this.env[key] + (target[key] - this.env[key]) * k)
     }
@@ -951,69 +1300,38 @@ export class AudioReactiveEngine {
     const bpmNow = this.effectiveBpm()
     const periodMs = 60000 / bpmNow
 
-    // Beats: Live-Beats aus der Warteschlange (sync-verschoben) …
-    let beat = false
-    let isDownbeat = false
-    while (this.pendingBeats.length > 0 && this.pendingBeats[0].t <= nowMs) {
-      const due = this.pendingBeats.shift() as { t: number; barBeat: number; impact: number; gated: boolean }
-      beat = true
-      this.lastBeatDueAt = due.t
-      this.advanceAnchors(due.t, due.gated, periodMs, true)
-      if (due.barBeat === 0) {
-        isDownbeat = true
-        this.lastDownbeatAt = due.t
-      }
-      if (due.gated) {
-        this.triggerCount += 1
-        this.lastTriggerAt = due.t
-        this.triggerDueAt = due.t
-      }
-    }
-    // … im Ambient-Betrieb erzeugt der synthetische Takt die Impulse.
-    if (!beat && w < 0.5 && this.ambientBeatDue(nowMs)) {
-      beat = true
-      const before = this.barBeatCount
-      this.registerBeat(nowMs, false, 0.55, true)
-      this.lastBeatDueAt = nowMs
-      // Ambient-Gating muss zum Akkumulator in registerBeat passen: der
-      // Register-Pfad hat gated bereits über `triggerCount` verbucht; hier
-      // nur den Anker nachführen (erster Beat zählt immer als gated).
-      const gatedCounted = this.triggerCount > 0 && this.triggerDueAt === nowMs
-      this.advanceAnchors(nowMs, gatedCounted, periodMs, true)
-      isDownbeat = before % 4 === 0
-    }
-
-    // Sub-Beat-Trigger (>1 Reaktion pro Beat): aus der vorhergesagten Phase
-    // geplant – die Auslöser feuern an den Unterteilungs-Grenzen, ohne auf
-    // einen Onset zu warten (1/8, 1/16 …).
-    if (this.reactionsPerBeat > 1 && this.phaseAnchorAt !== -Infinity) {
-      const elapsedBeats = (nowMs - this.phaseAnchorAt) / periodMs
-      const idx = Math.floor(elapsedBeats * this.reactionsPerBeat)
-      if (this.lastSubBeatCount !== this.beatCount) {
-        this.lastSubBeatCount = this.beatCount
-        this.lastSubIdx = idx
-      } else if (idx > this.lastSubIdx) {
-        for (let k = this.lastSubIdx + 1; k <= idx; k += 1) {
-          const dueAt = this.phaseAnchorAt + (k * periodMs) / this.reactionsPerBeat
-          this.triggerCount += 1
-          this.lastTriggerAt = dueAt
-          this.triggerDueAt = dueAt
-          this.advanceAnchors(dueAt, true, periodMs, false)
+    // BPM-Confidence verfällt, wenn lange kein Kick mehr kam.
+    if (this.fixedBpm <= 0) {
+      if (this.lastKickRawAt === -Infinity) {
+        this.bpmConfidence = 0
+      } else {
+        const staleMs = nowMs - this.lastKickRawAt
+        const timeoutMs = Math.max(2000, periodMs * 4)
+        if (staleMs > timeoutMs) {
+          this.bpmConfidence *= Math.exp(-dt / 0.8)
+          if (this.bpmConfidence < 0.005) this.bpmConfidence = 0
         }
-        this.lastSubIdx = idx
       }
     }
 
-    // Energie-Verläufe für Drop-/Breakdown-Erkennung: kurz (τ≈0,45 s)
-    // gegen lang (τ≈2,5 s). Ein Drop ist ein klarer Sprung des kurzen
-    // über den langen Verlauf nach einer ruhigen Passage.
+    // Hold-Snapshot in der verzögerten Audio-Zeitachse (gleicher Offset wie
+    // Features/Clock). Wird auch genutzt, um Drop-Schocks während eines
+    // gehaltenen Tons auszuschließen.
+    const hold = this.tracker.sample(nowMs, delay)
+
+    // Energie-Verläufe für Drop-/Breakdown-Erkennung.
     const shortK = 1 - Math.exp(-dt / 0.45)
     const longK = 1 - Math.exp(-dt / 2.5)
     this.shortEnergy += (this.env.energy - this.shortEnergy) * shortK
     this.longEnergy += (this.env.energy - this.longEnergy) * longK
     let drop = false
     const engineAgeMs = nowMs - (this.startedAtMs ?? nowMs)
+    const lowHeavy = this.env.bass - this.env.high > 0.12 || this.env.sub - this.env.high > 0.12
     if (
+      recentFrame &&
+      !this.lastExplicitNoise &&
+      !hold.isHolding &&
+      lowHeavy &&
       engineAgeMs > 2500 &&
       nowMs - this.lastDropAt > 4000 &&
       this.shortEnergy > this.longEnergy * 1.45 + 0.08 &&
@@ -1023,57 +1341,168 @@ export class AudioReactiveEngine {
       this.lastDropAt = nowMs
       this.dropStartedAt = nowMs
       this.dropStrength = clamp01((this.shortEnergy - this.longEnergy) * 1.8)
+      // Maximal ein aggressiver Hero-Effekt: Drop-Schock bricht Snare-Akzent ab.
+      this.lastSnareAccentAt = -Infinity
     }
     const dropPulse =
       this.dropStartedAt === -Infinity ? 0 : this.dropStrength * Math.exp(-(nowMs - this.dropStartedAt) / 900)
+    const dropAgeMs = this.dropStartedAt === -Infinity ? Infinity : nowMs - this.dropStartedAt
+    const dropShockPulse =
+      dropAgeMs >= Infinity || dropAgeMs > ONSET_CONFIG.dropShockMs
+        ? 0
+        : Math.exp(-Math.max(0, dropAgeMs) / 110)
     const calmTarget = clamp01(1 - this.longEnergy / 0.35)
     this.calmSmooth += (calmTarget - this.calmSmooth) * (1 - Math.exp(-dt / 1.2))
 
-    // Beat-Phase aus BPM-Schätzung + letztem Beat vorhersagen: 0 = gerade
-    // ein Beat, →1 = nächster Beat steht bevor. Damit können Szenen
-    // exakt auf den Takt „atmen“ statt nur auf Impulse zu reagieren.
-    // Phase aus dem PLL-Anker (geglättete Beat-Zeitpunkte) statt aus dem
-    // letzten Roh-Onset – das reduziert Jitter sichtbar in der Vorhersage.
-    let beatPhase: number
+    // --- Fällige Events (exakt um denselben Offset verzögert) ---
+    let beat = false
+    let kick = false
+    let snare = false
+    let hat = false
+    let isDownbeat = false
+    while (this.pendingBeats.length > 0 && this.pendingBeats[0].t <= nowMs) {
+      const due = this.pendingBeats.shift() as PendingBeat
+      beat = true
+      kick = true
+      this.lastBeatDueAt = due.t
+      this.lastKickDueAt = due.t
+      this.lastBarBeat = due.barBeat
+      this.lastImpact = due.impact
+      this.beatCount += 1
+      this.kickCount += 1
+      this.advanceAnchors(due.t, due.gated, due.periodMs, true)
+      if (due.barBeat === 0) {
+        isDownbeat = true
+        this.lastDownbeatAt = due.t
+        this.lastDownbeatAtRaw = due.t
+      }
+      if (due.gated) {
+        this.triggerCount += 1
+        this.lastTriggerAt = due.t
+        this.lastTriggerDueAt = due.t
+      }
+    }
+    while (this.pendingSnares.length > 0 && this.pendingSnares[0].t <= nowMs) {
+      const due = this.pendingSnares.shift() as DueEvent
+      snare = true
+      this.lastSnareDueAt = due.t
+      this.snareCount += 1
+      // Top-Snare-Akzent: max. 1×/1,2 s, nie parallel zu einem Drop-Hero.
+      if (
+        due.impact >= 0.72 &&
+        due.t - this.lastSnareAccentAt >= ONSET_CONFIG.snareAccentCooldownMs &&
+        nowMs - this.lastDropAt > 350 &&
+        !drop &&
+        !hold.isHolding
+      ) {
+        this.lastSnareAccentAt = due.t
+      }
+    }
+    while (this.pendingHats.length > 0 && this.pendingHats[0].t <= nowMs) {
+      const due = this.pendingHats[0]
+      if (due.t <= nowMs) {
+        this.pendingHats.shift()
+        hat = true
+        this.lastHatDueAt = due.t
+        this.hatCount += 1
+      } else break
+    }
+
+    // Ambient-Fallback nur ohne Live-Frames – Live-Stille bleibt live/leise!
+    if (!recentFrame && w < 0.5 && this.ambientBeatDue(nowMs - delay)) {
+      beat = true
+      kick = true
+      const barBeat = this.ambientBarBeat % 4
+      this.ambientBarBeat += 1
+      this.lastBarBeat = barBeat
+      this.lastImpact = 0.55
+      this.beatCount += 1
+      this.triggerCount += 1
+      this.lastBeatDueAt = nowMs
+      this.lastKickDueAt = nowMs
+      this.lastTriggerAt = nowMs
+      this.lastTriggerDueAt = nowMs
+      this.rawKickCount += 1
+      this.kickCount += 1
+      if (barBeat === 0) {
+        isDownbeat = true
+        this.lastDownbeatAt = nowMs
+        this.lastDownbeatAtRaw = nowMs
+      }
+      this.advanceAnchors(nowMs, true, periodMs, true)
+    }
+
+    // Sub-Beat-Clock-Trigger: nur bei gesicherter BPM-Confidence (≥0.7)
+    // oder festem Tempo. Vorher keine 1/16-/1/32-Fantasieimpulse.
+    if (this.reactionsPerBeat > 1 && this.phaseAnchorAt !== -Infinity && this.canRunSubGrid()) {
+      const elapsedBeats = (nowMs - this.phaseAnchorAt) / periodMs
+      const idx = Math.floor(elapsedBeats * this.reactionsPerBeat)
+      if (this.lastSubBeatCount !== this.beatCount) {
+        this.lastSubBeatCount = this.beatCount
+        this.lastSubIdx = idx
+      } else if (idx > this.lastSubIdx) {
+        for (let k = this.lastSubIdx + 1; k <= idx; k += 1) {
+          const dueAt = this.phaseAnchorAt + (k * periodMs) / this.reactionsPerBeat
+          if (dueAt > nowMs + 1) break
+          this.triggerCount += 1
+          this.lastTriggerAt = dueAt
+          this.lastTriggerDueAt = dueAt
+          this.advanceAnchors(dueAt, true, periodMs, false)
+        }
+        this.lastSubIdx = idx
+      }
+    } else if (this.reactionsPerBeat > 1) {
+      this.lastSubBeatCount = this.beatCount
+    }
+
+    // Beat-Phase aus PLL-Anker (verzögerte Audio-Zeitachse).
+    let rawBeatPhase: number
     if (this.phaseAnchorAt !== -Infinity) {
       const elapsed = (nowMs - this.phaseAnchorAt) / periodMs
-      beatPhase = elapsed - Math.floor(elapsed)
-    } else if (this.lastBeatAt !== -Infinity) {
-      const elapsed = ((nowMs - this.lastBeatAt) / 1000) * (bpmNow / 60)
-      beatPhase = elapsed - Math.floor(elapsed)
+      rawBeatPhase = elapsed - Math.floor(elapsed)
+    } else if (this.lastBeatDueAt !== -Infinity) {
+      const elapsed = (nowMs - this.lastBeatDueAt) / periodMs
+      rawBeatPhase = elapsed - Math.floor(elapsed)
     } else {
-      beatPhase = ((nowMs / 1000) * (bpmNow / 60)) % 1
+      rawBeatPhase = (((nowMs / 1000) * (bpmNow / 60)) % 1 + 1) % 1
     }
+    const beatPhase = (((rawBeatPhase + this.beatShiftBeats) % 1) + 1) % 1
     const beatFloat =
       this.beatCount > 0 ? this.beatCount - 1 + smooth01(beatPhase / 0.35) : beatPhase
 
-    // Phase über die Reaktions-Unterteilung hinweg (für TriggerFloat/Pulse).
     let gatedPhase = beatPhase
     if (this.gatedAnchorAt !== -Infinity) {
       const elapsedBeats = (nowMs - this.gatedAnchorAt) / periodMs
-      gatedPhase = (elapsedBeats * this.reactionsPerBeat) % 1
+      gatedPhase = ((((elapsedBeats * this.reactionsPerBeat + this.beatShiftBeats * this.reactionsPerBeat) % 1) + 1) % 1)
     } else if (this.lastTriggerAt !== -Infinity) {
       const elapsedBeats = ((nowMs - this.lastTriggerAt) / 1000) * (bpmNow / 60)
-      gatedPhase = (elapsedBeats * this.reactionsPerBeat) % 1
+      gatedPhase = ((((elapsedBeats * this.reactionsPerBeat + this.beatShiftBeats * this.reactionsPerBeat) % 1) + 1) % 1)
     }
     const triggerFloat =
       this.triggerCount > 0 ? this.triggerCount - 1 + smooth01(gatedPhase / 0.35) : gatedPhase
 
-    // Alle Pulse laufen jetzt über die Fälligkeitszeiten (sync-verschoben)
-    // und werden um den Render-Lead vorgezogen, damit ihr Peak zeitgleich
-    // mit dem Display-Refresh zum Beat landet.
+    // Pulse (um RENDER_LEAD vorgezogen, damit der Peak am Display-Refresh sitzt).
     const leadNow = nowMs + RENDER_LEAD_MS
-    const triggerPulse =
-      this.triggerDueAt === -Infinity ? 0 : Math.exp(-(leadNow - this.triggerDueAt) / 140)
-    const beatPulse = this.lastBeatDueAt === -Infinity ? 0 : Math.exp(-(leadNow - this.lastBeatDueAt) / 140)
-    const impactPulse =
-      this.lastBeatDueAt === -Infinity ? 0 : this.lastImpact * Math.exp(-(leadNow - this.lastBeatDueAt) / 140)
-    const downbeatPulse =
-      this.lastDownbeatAt === -Infinity ? 0 : Math.exp(-(leadNow - this.lastDownbeatAt) / 260)
+    const quarterMs = 60000 / Math.max(1, this.bpmSmooth ?? bpmNow)
+    const kickTau = Math.max(55, Math.min(220, quarterMs * 0.28))
+    const pulseAge = (dueAt: number, tau: number): number =>
+      dueAt === -Infinity ? 0 : Math.exp(-Math.max(0, leadNow - dueAt) / tau)
+    const kickPulse = clamp01(pulseAge(this.lastKickDueAt, kickTau))
+    const beatPulse = clamp01(pulseAge(this.lastBeatDueAt, kickTau))
+    const snarePulse = clamp01(pulseAge(this.lastSnareDueAt, 120))
+    const hatPulse = clamp01(pulseAge(this.lastHatDueAt, 55))
+    const snareAccentAge = nowMs - this.lastSnareAccentAt
+    const snareAccentPulse =
+      snareAccentAge >= 0 && snareAccentAge <= ONSET_CONFIG.snareAccentMaxMs
+        ? clamp01(Math.exp(-snareAccentAge / 110))
+        : 0
+    const triggerPulse = clamp01(pulseAge(this.lastTriggerDueAt, 140))
+    const impactPulse = clamp01(this.lastImpact * kickPulse)
+    const downbeatPulse = clamp01(pulseAge(this.lastDownbeatAt, 260))
     const lyricPulse = this.lyricPulseAt === -Infinity ? 0 : Math.exp(-(nowMs - this.lyricPulseAt) / 650)
+    const heroActive = !hold.isHolding && (dropShockPulse > 0.05 || snareAccentPulse > 0.05)
 
-    // Sustain-Signal (die Taktteilung/Offset-Verzögerung gilt mit).
-    const hold = this.tracker.sample(nowMs, delay)
+    // Release-Erkennung des Hold-Snapshots (Offset gilt mit).
     let holdReleased = false
     if (hold.releaseSeq > this.consumedReleaseSeq) {
       this.consumedReleaseSeq = hold.releaseSeq
@@ -1085,25 +1514,78 @@ export class AudioReactiveEngine {
     this.lyricHoldSmooth +=
       ((this.lyricHoldTarget ? 1 : 0) - this.lyricHoldSmooth) * (1 - Math.exp(-dt / 0.4))
 
+    // Deterministischer globaler Flow: Ziel nur an Taktgrenzen (4-Bar-Zyklus),
+    // weich nachgeführt; keine Zufallsrichtung.
+    const barIndex = this.beatCount > 0 ? Math.floor((this.beatCount - 1) / 4) : 0
+    const phraseIndex = Math.floor(barIndex / 8)
+    const phraseProgress = ((barIndex % 8) + clamp01(beatPhase)) / 8
+    const flowAngles = [0, Math.PI / 2, Math.PI, -Math.PI / 2]
+    const targetAngle = flowAngles[barIndex % flowAngles.length]
+    const targetFlowX = Math.cos(targetAngle)
+    const targetFlowY = Math.sin(targetAngle)
+    this.flowX = expApproach(this.flowX, targetFlowX, dt, 1.4)
+    this.flowY = expApproach(this.flowY, targetFlowY, dt, 1.4)
+    this.flowAngle = Math.atan2(this.flowY, this.flowX)
+
+    const songState: AudioState['songState'] =
+      drop || dropAgeMs < 900
+        ? 'drop'
+        : this.calmSmooth > 0.6 || (this.env.energy < 0.12 && w > 0.5)
+          ? 'quiet'
+          : this.shortEnergy > this.longEnergy * 1.1 + 0.02 && nowMs - this.lastDropAt > 800
+            ? 'build'
+            : 'verse'
+    const buildProgress = clamp01((this.shortEnergy - this.longEnergy) / (this.longEnergy + 0.25))
+    const macroEnergy = clamp01(Math.max(this.longEnergy, this.env.energy * 0.35))
+
     return {
       ...this.env,
       beat,
       beatCount: this.beatCount,
-      beatPulse: clamp01(beatPulse),
+      beatPulse,
       beatPhase: clamp01(beatPhase),
       beatFloat,
       barBeat: this.lastBarBeat,
+      // Kontinuierliche Taktposition: Nudge (halber Beat) wird vor dem
+      // 4-Beat-Modulo addiert, damit barPhase beim Wrap nicht rückwärts springt.
+      barPhase: ((((this.lastBarBeat + rawBeatPhase + this.beatShiftBeats) % 4) + 4) % 4) / 4,
       isDownbeat,
-      downbeatPulse: clamp01(downbeatPulse),
+      downbeatPulse,
       impact: this.lastImpact,
-      impactPulse: clamp01(impactPulse),
+      impactPulse,
       drop,
       dropPulse: clamp01(dropPulse),
+      dropShockPulse,
       calm: clamp01(this.calmSmooth),
       triggerCount: this.triggerCount,
-      triggerPulse: clamp01(triggerPulse),
+      triggerPulse,
       triggerFloat,
       phaseConfidence: this.fixedBpm > 0 ? 1 : clamp01(this.phaseConfidence),
+      bpmConfidence: this.fixedBpm > 0 ? 1 : clamp01(this.bpmConfidence),
+      kick,
+      kickCount: this.kickCount,
+      kickPulse,
+      snare,
+      snareCount: this.snareCount,
+      snarePulse,
+      snareAccentPulse,
+      hat,
+      hatCount: this.hatCount,
+      hatPulse,
+      macroEnergy,
+      buildProgress,
+      songState,
+      barIndex,
+      phraseIndex,
+      phraseProgress,
+      flowAngle: this.flowAngle,
+      flowX: this.flowX,
+      flowY: this.flowY,
+      heroActive,
+      inputRms: this.lastInputRms,
+      inputPeak: this.lastInputPeak,
+      inputClipped: this.lastInputClipped,
+      sampleRate: this.sampleRate,
       isHolding: hold.isHolding,
       bassHold: clamp01(hold.bass),
       leadHold: clamp01(hold.lead),
@@ -1125,3 +1607,6 @@ export class AudioReactiveEngine {
     }
   }
 }
+
+/** Zentraler, pro rAF einmal berechneter Audio-Snapshot (Alias für Verträge/Tests). */
+export type FrameAudioState = AudioState

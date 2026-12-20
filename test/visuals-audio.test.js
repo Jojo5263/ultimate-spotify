@@ -33,27 +33,34 @@ describe('bandsToFeatures', () => {
 describe('AudioReactiveEngine envelopes', () => {
   test('fast attack, soft release', () => {
     const engine = new AudioReactiveEngine()
-    engine.update(900)
+    // Warm-up wie im echten 20-ms-Frame-Loop (Live-Gewicht liegt an).
+    for (let t = 800; t <= 980; t += 20) {
+      engine.pushFrame(bandsWith(0, 0.04), 0.04, t)
+      engine.update(t)
+    }
     engine.pushFrame(bandsWith(0.9, 0.9, 0.7, 0.4), 0.45, 1000)
     let state
-    for (const t of [1000, 1033, 1066, 1099, 1132]) state = engine.update(t)
+    for (let t = 1000; t <= 1130; t += 16) state = engine.update(t)
     assert.ok(state.energy > 0.5, `attack too slow: ${state.energy}`)
 
-    engine.pushFrame(bandsWith(0, 0), 0, 1200)
-    for (const t of [1250, 1400, 1550, 1700]) state = engine.update(t)
+    engine.pushFrame(bandsWith(0, 0), 0, 1146)
+    for (let t = 1146; t <= 1700; t += 16) {
+      if (t === 1280) engine.pushFrame(bandsWith(0, 0), 0, t)
+      state = engine.update(t)
+    }
     assert.ok(state.energy < 0.35, `release too slow: ${state.energy}`)
   })
 })
 
 describe('AudioReactiveEngine beat detection', () => {
-  test('cooldown prevents double triggers', () => {
-    const engine = new AudioReactiveEngine({ beatCooldownMs: 200 })
+  test('kick refractory prevents double triggers (<240 ms)', () => {
+    const engine = new AudioReactiveEngine()
     engine.pushFrame(bandsWith(0, 0.05), 0.05, 0)
     engine.pushFrame(bandsWith(0.9, 0.95), 0.5, 100) // Beat 1
     engine.pushFrame(bandsWith(0, 0.05), 0.05, 150)
-    engine.pushFrame(bandsWith(0.9, 0.95), 0.5, 200) // 100 ms später: Cooldown
-    engine.pushFrame(bandsWith(0, 0.05), 0.05, 250)
-    engine.pushFrame(bandsWith(0.9, 0.95), 0.5, 300) // 200 ms nach Beat 1: Beat 2
+    engine.pushFrame(bandsWith(0.9, 0.95), 0.5, 250) // nur 150 ms später: Refractory
+    engine.pushFrame(bandsWith(0, 0.05), 0.05, 300)
+    engine.pushFrame(bandsWith(0.9, 0.95), 0.5, 450) // 350 ms nach Beat 1: Beat 2
     assert.equal(engine.beatTotal, 2)
   })
 
@@ -73,25 +80,24 @@ describe('AudioReactiveEngine beat detection', () => {
 describe('AudioReactiveEngine sync offset', () => {
   function energiesAt(offsetMs) {
     const engine = new AudioReactiveEngine({ offsetMs })
-    // Wie im echten Loop: Frames rein, pro Frame ein update().
-    for (let t = 500; t <= 950; t += 50) {
-      engine.pushFrame(bandsWith(0, 0.04), 0.04, t)
-      engine.update(t)
+    let at1060 = 0
+    let at1360 = 0
+    // Realistischer 50-Hz-Loop: Frames rein, pro Tick ein Snapshot.
+    for (let t = 500; t <= 1500; t += 20) {
+      const spike = t === 1000
+      engine.pushFrame(spike ? bandsWith(0.9, 0.9, 0.8, 0.3) : bandsWith(0, 0.04), spike ? 0.45 : 0.04, t)
+      const state = engine.update(t)
+      if (t === 1060) at1060 = state.energy
+      if (t === 1360) at1360 = state.energy
     }
-    engine.pushFrame(bandsWith(0.9, 0.9, 0.8, 0.3), 0.45, 1000)
-    engine.update(1000)
-    const at1050 = engine.update(1050).energy
-    engine.pushFrame(bandsWith(0, 0), 0, 1100)
-    engine.update(1100)
-    const at1350 = engine.update(1350).energy
-    return { at1050, at1350 }
+    return { at1060, at1360 }
   }
 
   test('positive offset delays the visual reaction', () => {
     const now = energiesAt(0)
     const delayed = energiesAt(300)
-    assert.ok(now.at1050 > delayed.at1050 + 0.2, `immediate ${now.at1050} vs delayed ${delayed.at1050}`)
-    assert.ok(delayed.at1350 > now.at1350, `delayed still reacting: ${delayed.at1350} vs ${now.at1350}`)
+    assert.ok(now.at1060 > delayed.at1060 + 0.04, `immediate ${now.at1060} vs delayed ${delayed.at1060}`)
+    assert.ok(delayed.at1360 > now.at1360, `delayed still reacting: ${delayed.at1360} vs ${now.at1360}`)
   })
 
   test('offset is clamped to +-500 ms', () => {
@@ -113,15 +119,18 @@ describe('AudioReactiveEngine fallback', () => {
     assert.ok(state.bass > 0)
   })
 
-  test('sustained silence falls back to ambient', () => {
+  test('live silence stays live and quiet (never invents ambient beats)', () => {
     const engine = new AudioReactiveEngine()
-    engine.pushFrame(bandsWith(0.5, 0.5), 0.3, 1000)
-    engine.update(1100)
-    for (const t of [2000, 2500, 3000, 3500]) engine.pushFrame(bandsWith(0, 0), 0, t)
     let state
-    for (let t = 3600; t <= 5000; t += 100) state = engine.update(t)
-    assert.equal(state.source, 'ambient')
-    assert.ok(state.energy > 0.1)
+    for (let t = 900; t <= 4500; t += 25) {
+      engine.pushFrame(bandsWith(0, 0), 0, t)
+      state = engine.update(t)
+    }
+    assert.equal(state.source, 'live')
+    assert.ok(state.energy < 0.12, `live silence energy ${state.energy}`)
+    assert.equal(state.beatCount, 0)
+    assert.equal(state.kickCount, 0)
+    assert.equal(state.bpm, null)
   })
 
   test('lyrics pulse rises and decays', () => {

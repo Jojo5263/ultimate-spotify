@@ -704,6 +704,7 @@ export function KaraokeOverlay({
           settings={effectiveVisualSettings}
           palette={palette ?? fallbackPalette}
           trackKey={track.uri || track.name}
+          onVisualOffsetChange={(ms) => setVisualOffsetMsState(clampVisualOffsetMs(ms))}
         />
       ) : null}
       {!visualsOn ? <div className="sp-karaoke-shade" aria-hidden /> : null}

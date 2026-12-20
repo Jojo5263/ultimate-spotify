@@ -95,3 +95,18 @@ export function cssColor(rgb: Rgb, alpha = 1): string {
   const b = Math.round(clamp01(rgb[2]) * 255)
   return alpha >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${clamp01(alpha)})`
 }
+
+/**
+ * Deterministische Palettenvariante für eine neue Phrase (kein Zufall, kein
+ * Beat-Flackern): rotiert die drei Akzente und mischt dezent zurück, damit
+ * der Songcharakter/Contrast erhalten bleibt. `steps` z. B. phraseIndex % 3.
+ */
+export function phrasePalette(base: PaletteRgb, steps: number, mix = 0.32): PaletteRgb {
+  const k = ((Math.floor(steps) % 3) + 3) % 3
+  if (k === 0) return base
+  const rotated: PaletteRgb =
+    k === 1
+      ? { primary: base.secondary, secondary: base.accent, accent: base.primary }
+      : { primary: base.accent, secondary: base.primary, accent: base.secondary }
+  return lerpPalette(base, rotated, mix)
+}

@@ -174,20 +174,34 @@ describe('user variables: beat division & fixed tempo', () => {
     assert.deepEqual(triggers, [1, 1, 1, 1, 2])
   })
 
-  test('reactionsPerBeat 2 emits predicted sub-beat triggers between beats', () => {
-    const engine = new AudioReactiveEngine()
-    engine.setReactionsPerBeat(2)
-    engine.pushFrame(LOW(), 0.05, 0)
-    // Zwei echte Beats (500-ms-Raster) etablieren den Phasenanker.
-    for (let f = 550; f < 1000; f += 50) engine.pushFrame(LOW(), 0.05, f)
-    engine.pushFrame(SPIKE(), 0.5, 1000)
-    assert.equal(engine.update(1010).triggerCount, 1)
-    for (let f = 1050; f < 1500; f += 50) engine.pushFrame(LOW(), 0.05, f)
-    engine.pushFrame(SPIKE(), 0.5, 1500)
-    assert.equal(engine.update(1510).triggerCount, 2)
-    // Ohne weiteren Onset: Sub-Trigger bei 1750 (Halbe) und 2000 (nächster Beat).
-    assert.equal(engine.update(1800).triggerCount, 3)
-    assert.equal(engine.update(2100).triggerCount, 4)
+  test('sub-beat grid triggers are gated by BPM confidence (>=0.7)', () => {
+    const uncertain = new AudioReactiveEngine()
+    uncertain.setReactionsPerBeat(2)
+    uncertain.pushFrame(LOW(), 0.05, 0)
+    for (let f = 550; f < 1000; f += 50) uncertain.pushFrame(LOW(), 0.05, f)
+    uncertain.pushFrame(SPIKE(), 0.5, 1000)
+    assert.equal(uncertain.update(1010).triggerCount, 1)
+    for (let f = 1050; f < 1500; f += 50) uncertain.pushFrame(LOW(), 0.05, f)
+    uncertain.pushFrame(SPIKE(), 0.5, 1500)
+    const afterTwo = uncertain.update(1510)
+    assert.equal(afterTwo.triggerCount, 2)
+    assert.ok(afterTwo.bpmConfidence < 0.7, `confidence ${afterTwo.bpmConfidence}`)
+    // Ohne gesicherte Confidence keine freien Sub-Beat-Trigger.
+    assert.equal(uncertain.update(1800).triggerCount, 2)
+    assert.equal(uncertain.update(2100).triggerCount, 2)
+
+    const fixed = new AudioReactiveEngine()
+    fixed.setReactionsPerBeat(2)
+    fixed.setFixedBpm(120)
+    fixed.pushFrame(LOW(), 0.05, 0)
+    for (let f = 550; f < 1000; f += 50) fixed.pushFrame(LOW(), 0.05, f)
+    fixed.pushFrame(SPIKE(), 0.5, 1000)
+    assert.equal(fixed.update(1010).triggerCount, 1)
+    for (let f = 1050; f < 1500; f += 50) fixed.pushFrame(LOW(), 0.05, f)
+    fixed.pushFrame(SPIKE(), 0.5, 1500)
+    assert.equal(fixed.update(1510).triggerCount, 2)
+    assert.equal(fixed.update(1800).triggerCount, 3)
+    assert.equal(fixed.update(2100).triggerCount, 4)
   })
 
   test('fixed BPM drives phase and reported bpm without any frames', () => {

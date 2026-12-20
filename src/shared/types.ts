@@ -120,6 +120,11 @@ export type SustainFrameData = {
 export type VisualizerFrame = {
   bands: number[]
   rms: number
+  /** Spitzenpegel des Analysefensters (Clipping-Diagnose). */
+  peak?: number
+  clipped?: boolean
+  /** Tatsächliche Analyse-Sample-Rate des Main-Prozesses (Hz). */
+  sampleRate?: number
   /** Dedizierte Sub-Bass-Kick-Hüllkurve 0..1 (für präzise Onsets). */
   kick?: number
   /** Sustain-/Tonalitäts-Features (haltende Töne, Vibrato, Pitch). */
@@ -195,6 +200,8 @@ export type Settings = {
   visualMaxFigures?: number
   /** Ruhige Bewegung (wie prefers-reduced-motion); undefined = Systemeinstellung. */
   visualReducedMotion?: boolean
+  /** Live-Sync-Diagnose-Overlay im Karaoke-Bild (F1 → Karaoke-Visuals). */
+  visualSyncDebug?: boolean
   /** Aktives Figuren-Set ('' = alle Sets). */
   visualFigureSet?: string
   /** Aktuelle Lyrics-Zeile direkt im Now-Playing-Hauptbildschirm anzeigen. */

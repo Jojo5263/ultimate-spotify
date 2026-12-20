@@ -46,6 +46,8 @@ uniform float uBeamScale;
 uniform float uBeatPhase;
 uniform float uBeatFloat;
 uniform float uDrop;
+uniform float uDropShock;
+uniform float uSnare;
 uniform float uDownbeat;
 uniform float uHoldTension;
 uniform float uHoldPitch;
@@ -72,8 +74,9 @@ vec3 palette(float t) {
 vec3 julia(vec2 uv) {
   float phasePunch = 1.0 - uBeatPhase;
   phasePunch *= phasePunch;
-  float zoom = 1.15 + uBass * 0.55 + uBeat * 0.12
-    + uConcert * (phasePunch * 0.2 + uDrop * 0.28);
+  // Kick: sanfter Zoom-Punch (kein Farbwechsel). Bass/808 atmet langsam.
+  float zoom = 1.15 + uBass * 0.5 + uBassHold * 0.12 + uBeat * 0.1
+    + uConcert * (phasePunch * 0.12 + uDrop * 0.16 + uDropShock * 0.12);
   vec2 z = uv * zoom;
   vec2 c = vec2(-0.8, 0.18)
     + 0.22 * vec2(sin(uTime * 0.13 + uMid * 3.0), cos(uTime * 0.1 - uMid * 2.0))
@@ -92,9 +95,9 @@ vec3 julia(vec2 uv) {
   float om2 = om * om;
   float glow = om2 * (0.35 + 0.65 * om);
   float om6 = om2 * om2 * om2;
-  vec3 col = palette(m * 1.15 + bands * 0.1 + length(uv) * 0.18 + uTime * 0.015 + uBeat * 0.04);
+  vec3 col = palette(m * 1.15 + bands * 0.1 + length(uv) * 0.18 + uTime * 0.015);
   col *= 0.3 + glow * 1.25 + bands * 0.18 * glow;
-  col += uColC * om6 * uHigh * 0.6;
+  col += uColC * om6 * 0.45;
   // Innenbereich: tiefer Farbverlauf statt flacher Schwarzfläche.
   vec3 interior = palette(0.08 + length(uv) * 0.3) * (0.55 + 0.5 * exp(-length(uv) * 0.9));
   col = mix(interior, col, esc);
@@ -109,15 +112,13 @@ vec3 kaleido(vec2 uv) {
   float sector = 6.2831853 / seg;
   a = mod(a, sector);
   a = abs(a - sector * 0.5);
-  float travel = uTime * (0.35 + uBass * 0.8) + uBeatFloat * (0.1 + uConcert * 0.35);
+  float travel = uTime * (0.35 + uBass * 0.6 + uBassHold * 0.35) + uBeatFloat * (0.08 + uConcert * 0.22);
   float depth = 1.0 / r;
   float petals = sin(a * 3.0 + depth * 1.5 - travel * 2.0);
   float rings = sin(depth * 2.2 - travel * 3.0 + petals * 1.2);
-  float beatRing = exp(-abs(r - 0.55 - uBeat * 0.2) * 6.0) * uBeat;
-  vec3 col = palette(depth * 0.08 - travel * 0.03 + uHigh * 0.12);
+  vec3 col = palette(depth * 0.08 - travel * 0.03);
   float v = 0.35 + 0.5 * (0.5 + 0.5 * rings) + 0.25 * (0.5 + 0.5 * petals);
   col *= v * (0.55 + uEnergy * 0.6);
-  col += uColC * beatRing * 0.6;
   col *= exp(-r * 0.55);
   return col;
 }
@@ -133,7 +134,7 @@ vec3 waves(vec2 uv) {
   float d = abs(sin(p.x * 1.4) * cos(p.y * 1.4));
   float lineBase = clamp(1.0 - d, 0.0, 1.0);
   float line = lineBase * lineBase * lineBase;
-  float glow = line * line * (0.6 + uHigh * 0.8 + uBeat * 0.3 + uConcert * uDrop * 1.1);
+  float glow = line * line * (0.6 + uEnergy * 0.35 + uConcert * uDrop * 0.9);
   vec3 col = palette(0.15 + length(p) * 0.12 - uTime * 0.02 + uLyric * 0.08);
   vec3 bg = mix(vec3(0.015, 0.015, 0.03), uColA * 0.08, 0.5 + 0.5 * sin(uTime * 0.2));
   return bg + col * glow * 1.6;
@@ -160,7 +161,7 @@ vec3 beams(vec2 uv) {
   float edgeL = smoothstep(0.85, 1.3, -uv.x) * barPulse;
   float edgeR = smoothstep(0.85, 1.3, uv.x) * (1.0 - barPulse);
   col += uColC * (edgeL + edgeR) * 0.9;
-  return col * uConcert * uBeamScale * (0.7 + 0.9 * uBeat + uDrop * 1.2);
+  return col * uConcert * uBeamScale * (0.55 + 0.35 * uBass + uDrop * 1.0 + uDropShock * 0.6);
 }
 
 vec3 ribbons(vec2 uv) {
@@ -183,14 +184,33 @@ void main() {
   // Lead = kontinuierlicher Zoom tiefer ins Muster (mit der Spannung wachsend).
   vec2 huv = uv;
   float hr = max(length(uv), 0.001);
+  // 808/BassHold: langsames Atmen/Warpen des Raums (kein Flackern).
   huv += (uv / hr) * uBassHold * uHoldScale * 0.1 * sin(uTime * 0.8 + hr * 4.0);
   huv *= 1.0 - uLeadHold * uHoldScale * uHoldTension * 0.18;
+  huv *= 1.0 + 0.025 * uBass * sin(uTime * 1.1);
   vec3 col;
   if (uPreset < 0.5) col = julia(huv);
   else if (uPreset < 1.5) col = kaleido(huv);
   else col = waves(huv);
   col += beams(uv);
   col += ribbons(uv);
+
+  // Kick: genau eine dezente radiale Welle pro Beat (Beat-Grid-Phase).
+  float waveR = 0.18 + uBeatPhase * 1.05;
+  float kickWave = exp(-abs(length(uv) - waveR) * 16.0) * uBeat * (1.0 - uBeatPhase);
+  col += (uColA + uColC) * 0.5 * kickWave * 0.1;
+
+  // Snare/Top-Akzent: einmaliger Rand-Akzent (Cooldown in der Engine).
+  float snareEdge = smoothstep(0.85, 1.45, length(uv)) * uSnare;
+  col += uColC * snareEdge * 0.12;
+
+  // Hi-Hat: reine Mikro-Textur, an echte Hochfrequenz-Energie gekoppelt.
+  float micro = (sin(uv.x * 71.0 + uTime * 23.0) * sin(uv.y * 59.0 - uTime * 19.0)) * 0.5 + 0.5;
+  col += uColC * micro * uHigh * 0.045;
+
+  // Drop-Schock nur als kurzer Impuls (max. ~300 ms), nie während eines Holds.
+  float shockRing = exp(-abs(length(uv) - (0.25 + uDropShock * 0.9)) * 10.0) * uDropShock;
+  col += (uColA + uColB) * 0.5 * shockRing * 0.18;
   // Vibrato-Shimmer: feines Flimmern synchron zur Stimmen-/Lead-Schwankung.
   col *= 1.0 + uHoldVibrato * uHoldScale * uHoldTension * 0.22 * sin(uTime * 34.0 + uv.x * 18.0);
   col *= 1.0 + uConcert * 0.35;
@@ -199,12 +219,11 @@ void main() {
   float ringR = uReleaseAge * 0.55;
   float ring = exp(-abs(length(uv) - ringR) * 7.0) * clamp(1.0 - uReleaseAge / 2.2, 0.0, 1.0);
   col += (uColA + uColC) * 0.5 * ring * uHoldRelease * 1.4 * uHoldScale;
-  // Konzert: Sättigungs-Boost + Downbeat-Flash, dazu dezentes Sidechain-Pumpen auf den Kick.
+  // Konzert: Sättigungs-Boost nur makro (Drop/Phrase), kein Beat-Farbwechsel.
   float lum0 = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(vec3(lum0), col, 1.0 + uConcert * (0.7 * uDrop + 0.45 * uDownbeat));
-  col += (uColC + uColA) * 0.5 * uConcert * uDownbeat * 0.35;
+  col = mix(vec3(lum0), col, 1.0 + uConcert * 0.45 * uDrop);
   float pumpBase = 1.0 - uBeatPhase;
-  col *= 1.0 - uConcert * 0.15 * pumpBase * pumpBase;
+  col *= 1.0 - uConcert * 0.08 * pumpBase * pumpBase;
   // Flash-Schutz: Helligkeit weich deckeln statt harter Peaks.
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
   float cap = 0.55 + 0.45 * uFlashCap;
@@ -232,10 +251,6 @@ export class FractalScene implements VisualScene {
   private width = 2
   private height = 2
   private time = 0
-  private smoothBass = 0
-  private smoothMid = 0
-  private smoothHigh = 0
-  private smoothEnergy = 0
   private lastAudio: AudioState | null = null
   private lastFx: SceneFx | null = null
   private onContextLost: (e: Event) => void
@@ -342,7 +357,7 @@ export class FractalScene implements VisualScene {
     const loc = gl.getAttribLocation(program, 'aPos')
     gl.enableVertexAttribArray(loc)
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
-    const names = ['uRes', 'uTime', 'uBass', 'uMid', 'uHigh', 'uBeat', 'uEnergy', 'uPreset', 'uDim', 'uFlashCap', 'uLyric', 'uConcert', 'uBeamScale', 'uBeatPhase', 'uBeatFloat', 'uDrop', 'uDownbeat', 'uHoldTension', 'uHoldPitch', 'uHoldVibrato', 'uHoldRelease', 'uReleaseAge', 'uBassHold', 'uLeadHold', 'uPadHold', 'uLyricHold', 'uHoldScale', 'uColA', 'uColB', 'uColC']
+    const names = ['uRes', 'uTime', 'uBass', 'uMid', 'uHigh', 'uBeat', 'uEnergy', 'uPreset', 'uDim', 'uFlashCap', 'uLyric', 'uConcert', 'uBeamScale', 'uBeatPhase', 'uBeatFloat', 'uDrop', 'uDropShock', 'uSnare', 'uDownbeat', 'uHoldTension', 'uHoldPitch', 'uHoldVibrato', 'uHoldRelease', 'uReleaseAge', 'uBassHold', 'uLeadHold', 'uPadHold', 'uLyricHold', 'uHoldScale', 'uColA', 'uColB', 'uColC']
     this.uniforms = {}
     for (const name of names) this.uniforms[name] = gl.getUniformLocation(program, name)
   }
@@ -378,11 +393,6 @@ export class FractalScene implements VisualScene {
     this.lastFx = fx
     const speedScale = (fx.reducedMotion ? 0.3 : 0.65 + 0.35 * Math.min(1.5, fx.intensity)) * (fx.speed || 1)
     this.time += dt * speedScale
-    const k = 1 - Math.exp(-dt / 0.12)
-    this.smoothBass += (audio.bass - this.smoothBass) * k
-    this.smoothMid += (audio.mid - this.smoothMid) * k
-    this.smoothHigh += (audio.high - this.smoothHigh) * k
-    this.smoothEnergy += (audio.energy - this.smoothEnergy) * k
   }
 
   render(): void {
@@ -405,13 +415,14 @@ export class FractalScene implements VisualScene {
     const u = this.uniforms
     if (u.uRes) gl.uniform2f(u.uRes, cw, ch)
     if (u.uTime) gl.uniform1f(u.uTime, this.time)
-    if (u.uBass) gl.uniform1f(u.uBass, clamp01(this.smoothBass))
-    if (u.uMid) gl.uniform1f(u.uMid, clamp01(this.smoothMid))
-    if (u.uHigh) gl.uniform1f(u.uHigh, clamp01(this.smoothHigh))
-    if (u.uEnergy) gl.uniform1f(u.uEnergy, clamp01(this.smoothEnergy))
-    // uBeat bewusst nicht auf 1 geklemmt: Punch/Puls-Deckel hebt der Nutzer
-    // per Slider (Beat-Wucht/Profil) selbst auf – Werte >1 verstärken Zoom/Glow.
-    if (u.uBeat) gl.uniform1f(u.uBeat, Math.max(0, (audio.triggerPulse ?? audio.beatPulse) * fx.pulseCap * (fx.punchScale ?? 1)))
+    // Keine zweite Glättung: die Engine-Hüllkurven (Attack/Release) sind
+    // bereits das zentrale, offset-korrekte Signal.
+    if (u.uBass) gl.uniform1f(u.uBass, clamp01(audio.bass))
+    if (u.uMid) gl.uniform1f(u.uMid, clamp01(audio.mid))
+    if (u.uHigh) gl.uniform1f(u.uHigh, clamp01(audio.high))
+    if (u.uEnergy) gl.uniform1f(u.uEnergy, clamp01(audio.energy))
+    // Kick -> Zoom-Punch (nie Free-Grid/TriggerPulse).
+    if (u.uBeat) gl.uniform1f(u.uBeat, Math.max(0, clamp01(audio.kickPulse) * fx.pulseCap * (fx.punchScale ?? 1)))
     if (u.uPreset) gl.uniform1f(u.uPreset, PRESET_INDEX[this.preset])
     if (u.uDim) gl.uniform1f(u.uDim, this.dim)
     if (u.uFlashCap) gl.uniform1f(u.uFlashCap, fx.pulseCap)
@@ -419,9 +430,16 @@ export class FractalScene implements VisualScene {
     if (u.uConcert) gl.uniform1f(u.uConcert, fx.concert ? 1 : 0)
     if (u.uBeamScale) gl.uniform1f(u.uBeamScale, fx.beamScale ?? 1)
     if (u.uBeatPhase) gl.uniform1f(u.uBeatPhase, clamp01(audio.beatPhase))
-    if (u.uBeatFloat) gl.uniform1f(u.uBeatFloat, audio.triggerFloat ?? audio.beatFloat)
-    if (u.uDrop) gl.uniform1f(u.uDrop, clamp01(audio.dropPulse * (fx.concert ? 1 : 0.3)))
-    if (u.uDownbeat) gl.uniform1f(u.uDownbeat, clamp01(audio.downbeatPulse * (fx.concert ? 1 : 0.35)))
+    if (u.uBeatFloat) gl.uniform1f(u.uBeatFloat, audio.beatFloat)
+    const holdBlock = audio.isHolding || (audio.leadHold ?? 0) > 0.25 || (audio.padHold ?? 0) > 0.25
+    if (u.uDrop) gl.uniform1f(u.uDrop, holdBlock ? 0 : clamp01(audio.dropPulse * (fx.concert ? 1 : 0.3)))
+    if (u.uDropShock) gl.uniform1f(u.uDropShock, holdBlock ? 0 : clamp01(audio.dropShockPulse))
+    if (u.uSnare) {
+      const snareSoft = clamp01(audio.snarePulse) * 0.28
+      const snarePeak = clamp01(audio.snareAccentPulse) * (fx.concert ? 1 : 0.45)
+      gl.uniform1f(u.uSnare, holdBlock ? snareSoft * 0.4 : snareSoft + snarePeak)
+    }
+    if (u.uDownbeat) gl.uniform1f(u.uDownbeat, 0)
     const hs = fx.holdScale ?? 1
     if (u.uHoldScale) gl.uniform1f(u.uHoldScale, hs)
     if (u.uHoldTension) gl.uniform1f(u.uHoldTension, clamp01(audio.holdTension) * hs)
@@ -449,9 +467,9 @@ export class FractalScene implements VisualScene {
     const w = canvas.width
     const h = canvas.height
     if (!w || !h) return
-    const bass = clamp01(this.smoothBass)
-    const mid = clamp01(this.smoothMid)
-    const high = clamp01(this.smoothHigh)
+    const bass = clamp01(audio.bass)
+    const mid = clamp01(audio.mid)
+    const high = clamp01(audio.high)
     const grad = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) * 0.7)
     grad.addColorStop(0, cssColor(fx.palette.secondary, 0.5))
     grad.addColorStop(0.55, cssColor(fx.palette.primary, 0.32))
@@ -462,10 +480,11 @@ export class FractalScene implements VisualScene {
     const cx = w / 2
     const cy = h / 2
     const seg = Math.round(8 + mid * 10)
-    const baseR = Math.min(w, h) * (0.24 + bass * 0.12 + (audio.triggerPulse ?? audio.beatPulse) * fx.pulseCap * 0.05)
+    const baseR = Math.min(w, h) * (0.24 + bass * 0.12 + clamp01(audio.kickPulse) * fx.pulseCap * 0.04)
     ctx.save()
     ctx.translate(cx, cy)
-    ctx.rotate(this.time * (0.05 + high * 0.12))
+    // Langsame Beat-Grid-Rotation; Hi-Hat/Hoch nur Mikro-Textur, kein Zittern.
+    ctx.rotate(this.time * 0.04 + audio.beatFloat * 0.22)
     for (let ring = 0; ring < 6; ring += 1) {
       const r = baseR * (0.35 + ring * 0.28)
       ctx.beginPath()
@@ -479,7 +498,7 @@ export class FractalScene implements VisualScene {
       }
       ctx.closePath()
       const col = ring % 3 === 0 ? fx.palette.primary : ring % 3 === 1 ? fx.palette.secondary : fx.palette.accent
-      ctx.strokeStyle = cssColor(col, 0.28 + high * 0.4)
+      ctx.strokeStyle = cssColor(col, 0.28 + high * 0.12)
       ctx.lineWidth = Math.max(1, Math.min(w, h) * 0.004)
       ctx.stroke()
     }
@@ -515,10 +534,11 @@ export class FractalScene implements VisualScene {
     // Konzert-Beams auch im 2D-Fallback: zwei keulenförmige Strahlen von oben,
     // deren Winkel taktstarr über `beatFloat` springt/sweept.
     if (fx.concert) {
-      const sweep = Math.sin((audio.triggerFloat ?? audio.beatFloat) * 0.85 + this.time * 0.3)
+      const sweep = Math.sin(audio.beatFloat * 0.85 + this.time * 0.3)
       const beamAlpha =
-        (0.1 + 0.22 * clamp01((audio.triggerPulse ?? audio.beatPulse) * fx.pulseCap) + 0.25 * clamp01(audio.dropPulse)) *
-        (fx.beamScale ?? 1)
+        (0.08 + 0.12 * clamp01(audio.bass) + 0.25 * clamp01(audio.dropPulse)) *
+        (fx.beamScale ?? 1) *
+        (audio.isHolding ? 0.6 : 1)
       for (let i = 0; i < 2; i += 1) {
         const ox = i === 0 ? w * 0.06 : w * 0.94
         const dirX = sweep * 0.5 * w

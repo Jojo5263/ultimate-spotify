@@ -291,9 +291,12 @@ export class IndexedDbAssetStore implements AssetStore {
 /* Manager                                                             */
 /* ------------------------------------------------------------------ */
 
+let idCounter = 0
+
 function newId(): string {
+  idCounter += 1
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
-  return `fig-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `fig-${Date.now().toString(36)}-${idCounter.toString(36)}`
 }
 
 export type NewFigureInput = Omit<StoredFigure, 'id' | 'createdAt'>

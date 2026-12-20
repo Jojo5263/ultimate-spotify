@@ -1,6 +1,7 @@
 import type { AudioState } from './audioEngine'
 import { clamp01 } from './config.ts'
-import { cssColor } from './palette.ts'
+import { cssColor, lerpRgb } from './palette.ts'
+import { Spring, springStep } from './physics.ts'
 import type { ResolvedFigure, SceneContext, SceneFx, VisualScene } from './scenes'
 
 /**
@@ -65,6 +66,11 @@ function hashCode(text: string): number {
     h = Math.imul(h, 16777619)
   }
   return Math.abs(h)
+}
+
+function hash01(n: number): number {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123
+  return x - Math.floor(x)
 }
 
 /**
@@ -152,6 +158,10 @@ export class SpriteArena implements VisualScene {
   private lastGlowKey = ''
   private particles: Particle[] = []
   private prevHigh = 0
+  private particleSeq = 0
+  private lastHatCount = -1
+  private lastSnareCount = -1
+  private readonly holdLiftSpring = new Spring(0)
   /** Echtzeit-Uhr für Sprung-Physik (unskaliert, damit Speed das Beat-Timing nicht verschiebt). */
   private physTime = 0
 
@@ -267,9 +277,9 @@ export class SpriteArena implements VisualScene {
     const reduced = fx.reducedMotion
     const gravity = (h * 2.6) * Math.max(0.4, intensity)
 
-    // Getakteter Auslöser (berücksichtigt die Taktteilung aus den Einstellungen):
-    // gestaffelte Sprung-Impulse, im Konzert-Profil exakt gemeinsam auf den Kick.
-    const triggerKey = audio.triggerCount ?? audio.beatCount
+    // Nur echte Kicks lösen Figuren-Sprünge aus – 1/8- oder 1/16-Grid-Impulse
+    // und Hi-Hat-Texturen bewegen nie die globale Figur-Position.
+    const triggerKey = audio.kickCount
     if (triggerKey !== this.lastBeatCount) {
       const fresh = this.lastBeatCount !== -1
       this.lastBeatCount = triggerKey
@@ -287,25 +297,38 @@ export class SpriteArena implements VisualScene {
       }
     }
 
-    // Hi-Hat-/Transient-Partikel (nur Konzert-Profil): steile Höhen-Anstiege
-    // werfen kleine Konfetti-Partikel über die Bühne.
-    const highDelta = audio.high - this.prevHigh
+    // Hi-Hat: reine Mikro-Textur, nur bei echtem High-Band + Hat-Erkennung.
+    // Muster deterministisch aus Hat-Zähler (kein Zufall).
     this.prevHigh = audio.high
-    if (fx.concert && !reduced && highDelta > 0.16 && this.particles.length < 130) {
-      for (let k = 0; k < 7; k += 1) {
-        const life = 0.7 + Math.random() * 0.6
+    if (
+      fx.concert &&
+      audio.hat &&
+      audio.hatCount !== this.lastHatCount &&
+      audio.high > 0.1 &&
+      !reduced &&
+      this.particles.length < 130
+    ) {
+      const hatch = audio.hatCount
+      this.lastHatCount = hatch
+      const count = 6
+      for (let k = 0; k < count; k += 1) {
+        const s = hatch * 13 + k * 7
+        const life = 0.45 + hash01(s + 1) * 0.45
         this.particles.push({
-          x: w * (0.06 + Math.random() * 0.88),
-          y: h * (0.12 + Math.random() * 0.35),
-          vx: (Math.random() - 0.5) * 90,
-          vy: 30 + Math.random() * 70,
+          x: w * (0.08 + hash01(s + 2) * 0.84),
+          y: h * (0.12 + hash01(s + 3) * 0.36),
+          vx: (hash01(s + 4) - 0.5) * 70,
+          vy: 24 + hash01(s + 5) * 54,
           life,
           maxLife: life,
-          slot: Math.floor(Math.random() * 3),
-          size: 3 + Math.random() * 4,
-          rot: Math.random() * Math.PI
+          slot: Math.floor(hash01(s + 6) * 3),
+          size: 2 + hash01(s + 7) * 3,
+          rot: hash01(s + 8) * Math.PI
         })
+        this.particleSeq += 1
       }
+    } else if (audio.hat && audio.hatCount !== this.lastHatCount) {
+      this.lastHatCount = audio.hatCount
     }
     if (this.particles.length > 0) {
       const grav = h * 0.85
@@ -321,6 +344,13 @@ export class SpriteArena implements VisualScene {
     }
 
     const groundY = h * 0.9
+    const holdTarget = clamp01(
+      Math.max(audio.leadHold ?? 0, audio.padHold ?? 0) * (fx.holdScale ?? 1) *
+        (0.35 + 0.65 * clamp01(audio.holdTension ?? 0)) +
+        clamp01(audio.holdTail ?? 0) * (fx.holdScale ?? 1) * 0.5
+    )
+    // Levitation/Float folgt einer weichen Feder (kein harter Sprung beim Hold).
+    this.holdLiftSpring.step(holdTarget, Math.min(0.05, dtRaw), { stiffness: 34, damping: 10 })
 
     list.forEach((inst, i) => {
       const fig = inst.figure
@@ -348,7 +378,7 @@ export class SpriteArena implements VisualScene {
         ay = groundY
       } else if (fx.formation === 'orbit') {
         const angle = inst.phase * Math.PI * 2 + t * (0.1 + 0.22 * audio.mid) * (reduced ? 0.4 : 1)
-        const radius = Math.min(w, h) * (0.3 + 0.045 * Math.sin(t * 0.7 + inst.phase * 6.28)) * (1 + (audio.triggerPulse ?? audio.beatPulse) * fx.pulseCap * 0.07)
+        const radius = Math.min(w, h) * (0.3 + 0.045 * Math.sin(t * 0.7 + inst.phase * 6.28)) * (1 + clamp01(audio.kickPulse) * fx.pulseCap * 0.07)
         ax = w / 2 + Math.cos(angle) * radius * 1.25
         ay = h * 0.54 + Math.sin(angle) * radius
       } else if (fx.formation === 'screensaver') {
@@ -459,15 +489,15 @@ export class SpriteArena implements VisualScene {
         // Mitten-Wippen seitlich
         inst.x = ax + Math.sin(t * 1.9 + pairPhase * 6.28) * (3 + 10 * audio.mid) * Math.min(1.5, intensity)
       } else if (fig.motionStyle === 'float' || fx.formation === 'weightless' || fx.formation === 'orbit') {
-        // Sanfte Feder-Anker (auch für Hüpfen-Stile abseits der Bühne)
-        const spring = 6
-        const damp = 1.8
-        inst.vx += ((ax - inst.x) * spring - inst.vx * damp) * dtRaw
-        inst.vy += ((ay - inst.y) * spring - inst.vy * damp) * dtRaw
+        // Sanfte Feder-Anker (zweite Ordnung, framerate-unabhängig).
+        const nx = springStep({ value: inst.x, vel: inst.vx }, ax, dtRaw, 36, 11)
+        const ny = springStep({ value: inst.y, vel: inst.vy }, ay, dtRaw, 36, 11)
+        inst.x = nx.value
+        inst.vx = nx.vel
+        inst.y = ny.value
+        inst.vy = ny.vel
         if (inst.jumpAt === -2) inst.jumpAt = -1
-        inst.x += inst.vx * dtRaw
-        inst.y += inst.vy * dtRaw
-        if (audio.beat && fig.motionStyle === 'bounce' && !reduced) {
+        if (audio.kick && fig.motionStyle === 'bounce' && !reduced) {
           inst.vy -= h * 0.05 * fig.jumpStrength
           inst.scalePop = Math.max(inst.scalePop, 0.7)
         }
@@ -486,17 +516,26 @@ export class SpriteArena implements VisualScene {
       displayRot += Math.sin(t * 3.1 + inst.phase * 4) * 0.03 * audio.high * fx.pulseCap
       if (fx.formation === 'orbit') displayRot += Math.sin(t * 0.8 + inst.phase * 6.28) * 0.12
       displayRot += inst.lean
+      // Top-Snare-Akzent: einmaliger, deterministischer Rotationsrichtungs-
+      // Impuls (Richtung aus Snare-Zähler, gedeckelt durch Engine-Cooldown).
+      if (audio.snare && audio.snareCount !== this.lastSnareCount) {
+        this.lastSnareCount = audio.snareCount
+      }
+      if ((audio.snarePulse ?? 0) > 0.01 || (audio.snareAccentPulse ?? 0) > 0.01) {
+        // Jede Snare: dezenter Richtungsimpuls; Top-Snare-Akzent (max. 1/1,2 s)
+        // einmalig stärker – nie parallel zum Drop-Hero.
+        const dir = audio.snareCount % 2 === 0 ? 1 : -1
+        displayRot += dir * ((audio.snarePulse ?? 0) * 0.035 + (audio.snareAccentPulse ?? 0) * 0.09)
+      }
       if (fig.motionStyle === 'spin') {
         displayRot += Math.sin(t * 1.4 + inst.phase * 6.28) * 0.35 * (inst.grounded ? 0.3 : 1)
       }
       inst.rot = displayRot
 
-      // Squash-&-Stretch-Feder (Landung/Absprung federt gedämpft zurück)
-      const springK = 120
-      const dampK = 11
-      inst.squashVY += ((1 - inst.squashY) * springK - inst.squashVY * dampK) * dt
-      inst.squashY += inst.squashVY * dt
-      inst.squashY = Math.max(0.55, Math.min(1.45, inst.squashY))
+      // Squash-&-Stretch-Feder (zweite Ordnung, framerate-unabhängig)
+      const sq = springStep({ value: inst.squashY, vel: inst.squashVY }, 1, dt, 120, 11)
+      inst.squashY = Math.max(0.55, Math.min(1.45, sq.value))
+      inst.squashVY = sq.vel
 
       inst.scalePop *= Math.exp(-dt * 7)
       if (fig.motionStyle === 'pulse') {
@@ -544,6 +583,9 @@ export class SpriteArena implements VisualScene {
 
     const list = this.order.map((id) => this.instances.get(id)).filter((v): v is Instance => Boolean(v))
     const groundY = this.logicalH * 0.9
+    // Langsame Hold-Pitch-Farbtemperatur (nur während Hold, kein Beat-Flackern).
+    const holdAmt = clamp01(this.holdLiftSpring.value)
+    const auraCol = lerpRgb(fx.palette.accent, fx.palette.primary, clamp01((audio.holdPitchNorm ?? 0) * holdAmt * 0.55))
 
     for (const inst of list) {
       const fig = inst.figure
@@ -559,10 +601,7 @@ export class SpriteArena implements VisualScene {
       // Render-Offset: Die Sprung-Physik (Echtzeit-Uhr) bleibt unberührt,
       // beim Zurücksetzen des Tons fallen die Figuren nahtlos in den Takt.
       const holdStrength = clamp01(Math.max(audio.leadHold ?? 0, audio.padHold ?? 0) * (fx.holdScale ?? 1))
-      const holdLiftAmt = Math.max(
-        holdStrength * (0.35 + 0.65 * clamp01(audio.holdTension ?? 0)),
-        clamp01(audio.holdTail ?? 0) * (fx.holdScale ?? 1) * 0.5
-      )
+      const holdLiftAmt = clamp01(this.holdLiftSpring.value)
       const liftPx = holdLiftAmt * fh * (0.25 + 0.55 * clamp01(audio.holdPitchNorm ?? 0)) * fig.jumpStrength
       const wobble = Math.sin(this.time * 34 + inst.phase * 6.28) * 2.5 * clamp01(audio.holdVibrato ?? 0) * holdLiftAmt
       const scaleY = Math.max(0.45, Math.min(1.5, inst.squashY * pop * (1 + 0.1 * holdLiftAmt)))
@@ -578,7 +617,7 @@ export class SpriteArena implements VisualScene {
         const above = Math.max(0, groundY - drawY)
         const shadowScale = clamp01(1 - above / (this.logicalH * 0.45))
         ctx.save()
-        ctx.fillStyle = cssColor(fx.palette.accent, 0.16 + 0.2 * shadowScale)
+        ctx.fillStyle = cssColor(auraCol, 0.16 + 0.2 * shadowScale)
         ctx.beginPath()
         ctx.ellipse(drawX, groundY + fh * 0.06, fw * 0.34 * (0.6 + 0.4 * shadowScale), fh * 0.05, 0, 0, Math.PI * 2)
         ctx.fill()
@@ -594,7 +633,7 @@ export class SpriteArena implements VisualScene {
           el.style.opacity = '1'
           // Aura beim Schweben: Cover-Farb-Wurfschatten wächst mit dem Hold.
           if (holdLiftAmt > 0.05) {
-            el.style.filter = `drop-shadow(0 10px 18px ${cssColor(fx.palette.accent, 0.25 + 0.4 * holdLiftAmt)})`
+            el.style.filter = `drop-shadow(0 10px 18px ${cssColor(auraCol, 0.25 + 0.4 * holdLiftAmt)})`
           } else if (!fx.gentle || fx.concert) {
             el.style.filter = `drop-shadow(0 8px 16px ${cssColor(fx.palette.accent, 0.4)})`
           } else {
@@ -609,7 +648,7 @@ export class SpriteArena implements VisualScene {
       ctx.rotate(inst.rot)
       ctx.scale(scaleX, scaleY)
       if (!fx.gentle || fx.concert || holdLiftAmt > 0.25) {
-        ctx.shadowColor = cssColor(fx.palette.accent, 0.45)
+        ctx.shadowColor = cssColor(auraCol, 0.45)
         ctx.shadowBlur =
           holdLiftAmt > 0.25 ? Math.min(36, fw * (0.12 + 0.2 * holdLiftAmt)) : Math.min(30, fw * 0.14)
       }
@@ -651,5 +690,9 @@ export class SpriteArena implements VisualScene {
     this.order = []
     this.canvas = null
     this.animatedLayer = null
+    this.holdLiftSpring.reset(0)
+    this.particleSeq = 0
+    this.lastHatCount = -1
+    this.lastSnareCount = -1
   }
 }

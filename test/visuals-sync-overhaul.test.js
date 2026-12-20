@@ -1,0 +1,420 @@
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import {
+  AudioReactiveEngine,
+  applyDebugFilter,
+  frameCapturePerfTime
+} from '../src/renderer/src/visuals/audioEngine.ts'
+import { binForHz, computeBandsAndKick, computeSustainFeatures } from '../src/main/visualizer.ts'
+import { springStep, expApproach } from '../src/renderer/src/visuals/physics.ts'
+
+function bandsWith(subLevel, bassLevel, midLevel = 0, highLevel = 0) {
+  const bands = new Array(24).fill(0)
+  for (let i = 0; i < 5; i += 1) bands[i] = Math.max(subLevel, bassLevel)
+  for (let i = 5; i < 8; i += 1) bands[i] = bassLevel
+  for (let i = 8; i < 18; i += 1) bands[i] = midLevel
+  for (let i = 18; i < 24; i += 1) bands[i] = highLevel
+  return bands
+}
+
+const LOW = () => bandsWith(0.03, 0.04, 0.05, 0.04)
+const KICK = () => bandsWith(0.9, 0.95, 0.04, 0.02)
+const BASS = () => bandsWith(0.95, 0.95, 0.05, 0.02)
+const HAT = () => bandsWith(0.04, 0.05, 0.08, 0.88)
+const SNARE = () => bandsWith(0.05, 0.06, 0.95, 0.12)
+
+const HOLD_SINE = {
+  bass: { energy: 0.02, flatness: 1, crest: 0 },
+  lead: { energy: 0.6, flatness: 0.08, crest: 8, peakFreq: 440 },
+  pad: { energy: 0.02, flatness: 1, crest: 0 }
+}
+const HOLD_SILENCE = {
+  bass: { energy: 0.01, flatness: 1, crest: 0 },
+  lead: { energy: 0.01, flatness: 1, crest: 0 },
+  pad: { energy: 0.01, flatness: 1, crest: 0 }
+}
+
+function sineFrame(freq, sampleRate, amp = 0.9) {
+  const samples = new Float32Array(2048)
+  for (let i = 0; i < samples.length; i += 1) {
+    samples[i] = amp * Math.sin((2 * Math.PI * freq * i) / sampleRate)
+  }
+  return samples
+}
+
+describe('Visuals Sync Overhaul – synthetische Signale', () => {
+  test('120 BPM 4/4 pure kick: genau 1 Kick / 500 ms, keine Doppel-Trigger, barBeat 0..3', () => {
+    const engine = new AudioReactiveEngine()
+    const beatMs = 60000 / 120
+    let prev = {}
+    const kickTimes = []
+    const barBeats = []
+
+    for (let t = 0; t < 1000; t += 20) {
+      engine.pushFrame(LOW(), 0.05, t, 0.02)
+      engine.update(t)
+    }
+
+    for (let t = 1000; t <= 3000; t += 10) {
+      const isKick = Math.abs((t - 1000) % beatMs) < 5 || Math.abs(((t - 1000) % beatMs) - beatMs) < 5
+      engine.pushFrame(isKick ? KICK() : LOW(), isKick ? 0.5 : 0.05, t, isKick ? 0.85 : 0.02)
+      const s = engine.update(t)
+      if (s.kick && !prev.kick) {
+        kickTimes.push(Math.round(t))
+        barBeats.push(s.barBeat)
+      }
+      prev = s
+    }
+
+    assert.ok(kickTimes.length >= 4, `Erwartet ≥4 Kicks, erhalten ${kickTimes.length}`)
+    for (let i = 1; i < kickTimes.length; i += 1) {
+      const diff = kickTimes[i] - kickTimes[i - 1]
+      assert.ok(Math.abs(diff - 500) <= 25, `Kick-Intervall ${diff} ms statt ~500 ms`)
+    }
+    assert.deepEqual(barBeats.slice(0, 4), [0, 1, 2, 3])
+  })
+
+  test('90 BPM Bassline + 1/16-Hats: Hats korrumpieren weder BPM noch Kick, Confidence ≥ 0.7', () => {
+    const beatMs = 60000 / 90
+    const hatMs = beatMs / 4
+    const engine = new AudioReactiveEngine()
+    let prev = {}
+    let kicks = 0
+    let hats = 0
+
+    for (let t = 0; t < 1000; t += 20) {
+      engine.pushFrame(LOW(), 0.05, t, 0.02)
+      engine.update(t)
+    }
+
+    for (let t = 1000; t <= 7000; t += 10) {
+      const nearestKick = Math.abs((t - 1000) / beatMs - Math.round((t - 1000) / beatMs)) * beatMs < 5
+      const nearestHat = Math.abs((t - 1000) / hatMs - Math.round((t - 1000) / hatMs)) * hatMs < 5
+      let bands = LOW()
+      let rms = 0.05
+      let kickLevel = 0.02
+      if (nearestKick) {
+        bands = KICK()
+        rms = 0.45
+        kickLevel = 0.85
+      } else if (nearestHat) {
+        bands = HAT()
+        rms = 0.3
+        kickLevel = 0.03
+      }
+      engine.pushFrame(bands, rms, t, kickLevel)
+      const s = engine.update(t)
+      if (s.kick && !prev.kick) kicks += 1
+      if (s.hat && !prev.hat) hats += 1
+      prev = s
+    }
+
+    const finalState = engine.update(7010)
+    assert.ok(kicks >= 8 && kicks <= 10, `Erwartet ~9 Kicks, erhalten ${kicks}`)
+    assert.ok(hats > 25, `Erwartet viele Hats, erhalten ${hats}`)
+    assert.ok(finalState.bpm !== null && Math.abs(finalState.bpm - 90) < 3, `BPM-Schätzung ${finalState.bpm}`)
+    assert.ok(finalState.bpmConfidence >= 0.7, `BPM-Confidence zu niedrig: ${finalState.bpmConfidence}`)
+  })
+
+  test('Rauschen + Stille: 0 Kick/Hold/Drop-Trigger über mehrere Seeds', () => {
+    for (const seed of [1, 12345, 99999]) {
+      const engine = new AudioReactiveEngine()
+      let st = seed
+      const rnd = () => {
+        st = (st * 1664525 + 1013904223) >>> 0
+        return st / 4294967296
+      }
+      const triggers = { kick: 0, snare: 0, hat: 0, drop: 0, hold: 0 }
+      let prev = {}
+      for (let t = 0; t <= 5000; t += 25) {
+        const active = t < 2000 || (t >= 3000 && t < 4000)
+        const bands = active ? Array.from({ length: 24 }, () => 0.2 + rnd() * 0.6) : new Array(24).fill(0.01)
+        const rms = active ? 0.35 : 0.01
+        engine.pushFrame(
+          bands,
+          rms,
+          t,
+          active ? 0.2 : 0.01,
+          active
+            ? {
+                bass: { energy: 0.5, flatness: 0.88, crest: 2.2 },
+                lead: { energy: 0.5, flatness: 0.88, crest: 2.2 },
+                pad: { energy: 0.5, flatness: 0.88, crest: 2.2 }
+              }
+            : undefined
+        )
+        const s = engine.update(t)
+        if (s.kick && !prev.kick) triggers.kick += 1
+        if (s.snare && !prev.snare) triggers.snare += 1
+        if (s.hat && !prev.hat) triggers.hat += 1
+        if (s.drop) triggers.drop += 1
+        if (s.isHolding) triggers.hold += 1
+        prev = s
+      }
+      assert.equal(triggers.kick, 0, `Seed ${seed}: unerwartete Kicks`)
+      assert.equal(triggers.snare, 0, `Seed ${seed}: unerwartete Snares`)
+      assert.equal(triggers.hat, 0, `Seed ${seed}: unerwartete Hats`)
+      assert.equal(triggers.drop, 0, `Seed ${seed}: unerwartete Drops`)
+      assert.equal(triggers.hold, 0, `Seed ${seed}: unerwarteter Hold`)
+    }
+  })
+
+  test('Langer leadHold + Pause: sauberer Anstieg, stabiler Hold, genau ein weicher Release', () => {
+    const engine = new AudioReactiveEngine()
+    let releases = 0
+    let sawTail = false
+    let holdSeen = false
+    for (let t = 0; t <= 3000; t += 25) {
+      const isHold = t >= 200 && t <= 1800
+      engine.pushFrame(
+        new Array(24).fill(isHold ? 0.5 : 0.05),
+        isHold ? 0.35 : 0.05,
+        t,
+        0.02,
+        isHold ? HOLD_SINE : HOLD_SILENCE
+      )
+      const s = engine.update(t)
+      if (s.isHolding) holdSeen = true
+      if (s.holdReleased) releases += 1
+      if (s.holdTail > 0.05) sawTail = true
+    }
+    assert.ok(holdSeen, 'Hold wurde nie erkannt')
+    assert.equal(releases, 1, `Erwartet genau 1 Release, erhalten ${releases}`)
+    assert.ok(sawTail, 'holdTail sollte nach dem Release kurz nachklingen')
+  })
+})
+
+describe('Visuals Sync Overhaul – Sample-Rate, Physik, Offset, Debug', () => {
+  test('48 kHz und 44.1 kHz bilden dieselbe Frequenz auf ihren jeweiligen Bin ab', () => {
+    for (const freq of [55, 440, 2000]) {
+      for (const sampleRate of [44100, 48000]) {
+        const bin = binForHz(freq, 2048, sampleRate)
+        const reconstructed = (bin * sampleRate) / 2048
+        const halfBin = sampleRate / 2048 / 2
+        assert.ok(
+          Math.abs(reconstructed - freq) <= halfBin + 1e-9,
+          `${sampleRate} Hz / ${freq} Hz: Bin ${bin} → ${reconstructed} Hz (Toleranz ${halfBin})`
+        )
+      }
+    }
+  })
+
+  test('48 kHz und 44.1 kHz liefern dieselben Sustain-Features für Sinustöne', () => {
+    for (const freq of [55, 440, 2000]) {
+      const f44 = computeSustainFeatures(sineFrame(freq, 44100), 44100)
+      const f48 = computeSustainFeatures(sineFrame(freq, 48000), 48000)
+      const region = freq < 120 ? 'bass' : 'lead'
+      assert.ok(Math.abs(f44[region].peakFreq - freq) < 6, `${freq} Hz @44.1k: Peak ${f44[region].peakFreq}`)
+      assert.ok(Math.abs(f48[region].peakFreq - freq) < 6, `${freq} Hz @48k: Peak ${f48[region].peakFreq}`)
+      assert.ok(Math.abs(f44[region].energy - f48[region].energy) < 0.15, `${freq} Hz: Energie-Differenz zu groß`)
+    }
+  })
+
+  test('Feder- und Exp-Glättung: identische 1-s-Kurve bei 60 Hz und 120 Hz', () => {
+    const params = { stiffness: 120, damping: 11 }
+    const traceSpring = (fps) => {
+      let st = { value: 0, vel: 0 }
+      const dt = 1 / fps
+      for (let i = 1; i <= fps; i += 1) st = springStep(st, 1, dt, params.stiffness, params.damping)
+      return st.value
+    }
+    const s60 = traceSpring(60)
+    const s120 = traceSpring(120)
+    assert.ok(Math.abs(s60 - s120) < 1e-4, `Feder-Divergenz: 60 Hz=${s60}, 120 Hz=${s120}`)
+
+    const traceExp = (fps) => {
+      let v = 0
+      const dt = 1 / fps
+      for (let i = 1; i <= fps; i += 1) v = expApproach(v, 1, dt, 0.3)
+      return v
+    }
+    const e60 = traceExp(60)
+    const e120 = traceExp(120)
+    assert.ok(Math.abs(e60 - e120) < 1e-4, `Exp-Divergenz: 60 Hz=${e60}, 120 Hz=${e120}`)
+  })
+
+  test('Signierter Offset: positiv verzögert, negativ zieht vor; Reglerwechsel verschiebt Pending-Events', () => {
+    const delayed = new AudioReactiveEngine({ offsetMs: 300 })
+    delayed.pushFrame(LOW(), 0.05, 0, 0.02)
+    delayed.pushFrame(KICK(), 0.5, 1000, 0.85)
+    assert.equal(delayed.update(1000).kick, false)
+    delayed.setOffsetMs(100)
+    assert.equal(delayed.update(1090).kick, false)
+    const due = delayed.update(1100)
+    assert.equal(due.kick, true)
+    assert.equal(due.kickCount, 1)
+
+    const advanced = new AudioReactiveEngine({ offsetMs: -300 })
+    advanced.pushFrame(LOW(), 0.05, 0, 0.02)
+    advanced.pushFrame(KICK(), 0.5, 1000, 0.85)
+    const early = advanced.update(800)
+    assert.equal(early.kick, true, 'Negativer Offset sollte den Kick vorziehen')
+  })
+
+  test('½-Beat-Nudge verschiebt beatPhase um +0.5 und flippt beim zweiten Aufruf zurück', () => {
+    const engine = new AudioReactiveEngine()
+    engine.pushFrame(LOW(), 0.05, 0, 0.02)
+    const p0 = engine.update(500).beatPhase
+    engine.nudgeHalfBeat()
+    const p1 = engine.update(500).beatPhase
+    const p2bar = engine.update(500).barPhase
+    const p0bar = p0 / 4
+    assert.ok(Math.abs(((p1 - p0 + 1) % 1) - 0.5) < 1e-6, `Nudge: p0=${p0}, p1=${p1}`)
+    assert.ok(Math.abs(((p2bar - p0bar + 1) % 1) - 0.125) < 1e-6, `barPhase-Nudge: ${p0bar} → ${p2bar}`)
+    engine.nudgeHalfBeat()
+    const p2 = engine.update(500).beatPhase
+    assert.ok(Math.abs(p2 - p0) < 1e-6, `Nudge-Flip: p0=${p0}, p2=${p2}`)
+  })
+
+  test('Debug-Isolationsfilter trennt Kick, Sustain und Beat-Grid', () => {
+    const base = {
+      ...new AudioReactiveEngine().update(0),
+      kick: true,
+      kickPulse: 0.8,
+      snare: true,
+      snarePulse: 0.7,
+      hat: true,
+      hatPulse: 0.6,
+      beat: true,
+      beatPulse: 0.5,
+      beatPhase: 0.25,
+      triggerPulse: 0.4,
+      impactPulse: 0.3,
+      isHolding: true,
+      leadHold: 0.7,
+      bassHold: 0.4,
+      padHold: 0.3,
+      holdTail: 0.2,
+      drop: true,
+      dropPulse: 0.6,
+      dropShockPulse: 0.5,
+      snareAccentPulse: 0.9,
+      heroActive: true
+    }
+
+    assert.equal(applyDebugFilter(base, 'all'), base)
+
+    const kick = applyDebugFilter(base, 'kick')
+    assert.equal(kick.kick, true)
+    assert.equal(kick.kickPulse, 0.8)
+    assert.equal(kick.snare, false)
+    assert.equal(kick.hat, false)
+    assert.equal(kick.beat, false)
+    assert.equal(kick.triggerPulse, 0)
+    assert.equal(kick.isHolding, false)
+    assert.equal(kick.drop, false)
+    assert.equal(kick.heroActive, false)
+
+    const sustain = applyDebugFilter(base, 'sustain')
+    assert.equal(sustain.kick, false)
+    assert.equal(sustain.snare, false)
+    assert.equal(sustain.hat, false)
+    assert.equal(sustain.beat, false)
+    assert.equal(sustain.isHolding, true)
+    assert.equal(sustain.leadHold, 0.7)
+
+    const grid = applyDebugFilter(base, 'beat-grid')
+    assert.equal(grid.kick, false)
+    assert.equal(grid.snare, false)
+    assert.equal(grid.hat, false)
+    assert.equal(grid.isHolding, false)
+    assert.equal(grid.beat, true)
+    assert.equal(grid.beatPulse, 0.5)
+    assert.equal(grid.beatPhase, 0.25)
+  })
+
+  test('BPM-Confidence-Gate: keine freien Sub-Beat-Trigger vor Confidence ≥ 0.7', () => {
+    const engine = new AudioReactiveEngine()
+    engine.setReactionsPerBeat(4)
+    let prev = {}
+    const events = []
+    for (let t = 0; t <= 4200; t += 20) {
+      const on = t >= 1000 && t <= 4000 && (t - 1000) % 500 === 0
+      engine.pushFrame(on ? BASS() : LOW(), on ? 0.5 : 0.05, t, on ? 0.85 : 0.02)
+      const s = engine.update(t)
+      if (s.triggerCount !== prev.triggerCount) {
+        events.push({ t, kick: s.kick, conf: s.bpmConfidence, count: s.triggerCount })
+      }
+      prev = s
+    }
+    const early = events.filter((e) => e.t >= 1000 && e.t < 2500)
+    assert.ok(early.length > 0, 'Kick-Trigger fehlen')
+    assert.ok(early.every((e) => e.kick), `Sub-Beat-Trigger ohne Confidence: ${JSON.stringify(early)}`)
+    const late = events.filter((e) => e.t >= 2600 && !e.kick)
+    assert.ok(late.length > 0, 'Nach Confidence ≥ 0.7 sollten Sub-Beat-Trigger laufen')
+    assert.ok(late.every((e) => e.conf >= 0.7), 'Sub-Beat-Trigger unter Confidence-Schwelle')
+  })
+
+  test('Onset-Refractory: Kick 240 ms, Snare 200 ms, Hat 75 ms', () => {
+    const engine = new AudioReactiveEngine()
+    let kicks = 0
+    let snares = 0
+    let hats = 0
+    let prev = {}
+    const feed = (t, bands, rms, kickLevel = 0.02) => {
+      engine.pushFrame(bands, rms, t, kickLevel)
+      const s = engine.update(t)
+      if (s.kick && !prev.kick) kicks += 1
+      if (s.snare && !prev.snare) snares += 1
+      if (s.hat && !prev.hat) hats += 1
+      prev = s
+    }
+    for (let t = 0; t < 1000; t += 20) feed(t, LOW(), 0.05)
+    // Kicks 100 ms auseinander → nur einer
+    feed(1000, KICK(), 0.5, 0.85)
+    feed(1020, LOW(), 0.05)
+    feed(1100, KICK(), 0.5, 0.85)
+    assert.equal(kicks, 1, `Kick-Refractory verletzt: ${kicks}`)
+    // Snares 100 ms auseinander → nur einer
+    feed(2000, SNARE(), 0.4)
+    feed(2020, LOW(), 0.05)
+    feed(2100, SNARE(), 0.4)
+    assert.equal(snares, 1, `Snare-Refractory verletzt: ${snares}`)
+    // Hats 40 ms auseinander → nur einer
+    feed(3000, HAT(), 0.35)
+    feed(3020, LOW(), 0.05)
+    feed(3040, HAT(), 0.35)
+    assert.equal(hats, 1, `Hat-Refractory verletzt: ${hats}`)
+  })
+
+  test('Hero-Exklusivität: Drop-Schock bricht laufenden Snare-Akzent ab', () => {
+    const engine = new AudioReactiveEngine()
+    let accentBeforeDrop = false
+    let dropShock = 0
+    let accentAtDrop = 1
+    let heroAtDrop = false
+    for (let t = 0; t <= 3500; t += 20) {
+      let bands = LOW()
+      let rms = 0.05
+      let kick = 0.02
+      if (t >= 3000) {
+        bands = BASS()
+        rms = 0.55
+        kick = 0.8
+      }
+      if (t === 3100 || t === 3200) {
+        bands = SNARE()
+        rms = 0.4
+        kick = 0.05
+      }
+      engine.pushFrame(bands, rms, t, kick)
+      const s = engine.update(t)
+      if (t === 3100 && s.snareAccentPulse > 0.5) accentBeforeDrop = true
+      if (s.drop) {
+        dropShock = s.dropShockPulse
+        accentAtDrop = s.snareAccentPulse
+        heroAtDrop = s.heroActive
+      }
+    }
+    assert.ok(accentBeforeDrop, 'Snare-Akzent vor dem Drop fehlt')
+    assert.ok(dropShock > 0.5, `Drop-Schock zu schwach: ${dropShock}`)
+    assert.equal(accentAtDrop, 0, 'Snare-Akzent muss beim Drop abgebrochen werden')
+    assert.equal(heroAtDrop, true, 'Drop-Schock muss als Hero aktiv sein')
+  })
+
+  test('frameCapturePerfTime rechnet Aufnahme-Wallclock auf die Renderer-Zeitachse um', () => {
+    const perfTime = frameCapturePerfTime({ captureTsMs: 1000 }, 5000, 1150)
+    assert.equal(perfTime, 4850)
+    assert.equal(frameCapturePerfTime({}, 5000, 1150), 5000)
+  })
+})

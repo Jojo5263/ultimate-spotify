@@ -3483,3 +3483,114 @@ kbd {
   color: #f15e6c;
   font-size: 0.85rem;
 }
+
+/* Sync-Debug-Overlay im Karaoke-Bild (nur bei visualSyncDebug sichtbar) */
+.sp-sync-debug {
+  position: absolute;
+  right: 14px;
+  bottom: 76px;
+  z-index: 6;
+  max-width: min(460px, calc(100vw - 28px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 8, 16, 0.88);
+  color: #f4f6ff;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  pointer-events: auto;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-sync-debug-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sp-sync-debug-head b {
+  font-size: 0.76rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sp-sync-debug-source {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 170, 70, 0.2);
+  border: 1px solid rgba(255, 170, 70, 0.55);
+  color: #ffd09a;
+  font-weight: 700;
+}
+
+.sp-sync-debug-source.is-live {
+  background: rgba(80, 220, 150, 0.18);
+  border-color: rgba(80, 220, 150, 0.6);
+  color: #9af0c4;
+}
+
+.sp-sync-debug-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 12px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.sp-sync-debug-lights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.62rem;
+  letter-spacing: 0.03em;
+}
+
+.sp-sync-debug-led-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sp-sync-debug-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.sp-sync-debug-led.is-on {
+  background: #7df2b0;
+  border-color: #b8ffda;
+  box-shadow: 0 0 8px #7df2b0;
+}
+
+.sp-sync-debug-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sp-sync-debug-actions button {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sp-sync-debug-actions button:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.sp-sync-debug-actions button.is-active {
+  background: rgba(120, 160, 255, 0.32);
+  border-color: rgba(150, 185, 255, 0.8);
+}
