@@ -22,7 +22,66 @@
     "hub": "node hub/cli.js",
     "test:hub": "node --test hub/test/",
     "test": "node --test test/ hub/test/",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dist": "npm run build && electron-builder",
+    "dist:linux": "npm run build && electron-builder --linux",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "pack": "npm run build && electron-builder --dir"
+  },
+  "build": {
+    "appId": "io.github.jojo5263.ultimate-spotify",
+    "productName": "Ultimate Spotify",
+    "copyright": "Copyright (c) 2026 Joshua",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**",
+      "package.json"
+    ],
+    "artifactName": "UltimateSpotify-${version}-${os}-${arch}.${ext}",
+    "generateUpdatesFilesForAllChannels": false,
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "AudioVideo;Audio;",
+      "maintainer": "Joshua",
+      "description": "Spotify party display (Soloist/Jam) with karaoke visuals and synchronized multi-output audio hub for Linux/PipeWire.",
+      "synopsis": "Spotify TV display, karaoke visuals and audio hub",
+      "vendor": "Joshua",
+      "syncDesktopName": true
+    },
+    "deb": {
+      "priority": "optional"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.music",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Ultimate Spotify",
+      "uninstallDisplayName": "Ultimate Spotify"
+    }
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -31,6 +90,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
@@ -41,5 +101,6 @@
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
-  }
+  },
+  "desktopName": "ultimate-spotify.desktop"
 }

@@ -34,6 +34,7 @@ Spotify-App / Handy ──► Spotify Jam ──► Spotify Soloist („Party Sc
 ## Inhaltsverzeichnis
 
 - [Features im Überblick](#features-im-überblick)
+- [Downloads](#downloads)
 - [Architektur](#architektur)
 - [Voraussetzungen](#voraussetzungen)
 - [Installation](#installation)
@@ -68,6 +69,24 @@ Spotify-App / Handy ──► Spotify Jam ──► Spotify Soloist („Party Sc
 | **Audio-Hub** | Virtuelle Senke `UltimateMaster`, per `pw-loopback` auf aktivierte Ausgänge kopiert; langsamster Ausgang (meist Bluetooth) gibt das Tempo vor, alle anderen werden verzögert. Bedienung per `H`-Panel oder CLI (`npm run hub`). |
 | **Skip-Schutz & Fade** | Externe (Jam-)Skips werden auf Wunsch automatisch zurückgerollt; autorisierter Host-Skip per Shortcut, optional PIN-geschützt; weicher Auto-Fade zwischen Songs (soft oder DJ-Modus). |
 | **Demo-Modus** | Komplett ohne Spotify testbar: Mock-Tracks, lokale Lyrics-Fixtures, Preview-Screens und Screenshot-Export. |
+
+## Downloads
+
+Vorgefertigte Builds gibt es unter
+[GitHub Releases](https://github.com/Jojo5263/ultimate-spotify/releases/latest)
+(neueste Version direkt verlinkt) — Details stehen in den Release-Notizen:
+
+| Plattform | Artefakte |
+| --- | --- |
+| Linux | AppImage (portabel, `chmod +x` genügt) und `.deb` (Debian/Ubuntu) |
+| Windows | NSIS-Installer (`.exe`) und Portable-EXE (ohne Installation) |
+| macOS (Apple Silicon) | DMG und ZIP |
+
+Alle Builds sind unsigniert. Auf Windows/macOS laufen Demo-Modus, Anzeige
+per Soloist-WebSocket und Lyrics; Audio-Hub, PipeWire-Capture und die
+Soloist-Installation sind Linux-spezifisch (siehe
+[Installation](#installation), [Audio-Hub](#audio-hub) und
+[Grenzen & Roadmap](#grenzen--roadmap)).
 
 ## Architektur
 

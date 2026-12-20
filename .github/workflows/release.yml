@@ -1,0 +1,115 @@
+name: Release Builds
+
+# Baut Linux- (AppImage + .deb), Windows- (NSIS-Installer + Portable-EXE)
+# und macOS- (DMG + ZIP, Apple Silicon/arm64) Artefakte. Bei einem
+# Tag-Push (v*) wird zusätzlich ein GitHub-Release mit allen Artefakten
+# erstellt. Manueller Start (workflow_dispatch) baut nur und speichert
+# die Artefakte als Workflow-Artefakte.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux
+            cmd: dist:linux
+          - os: windows-latest
+            label: Windows
+            cmd: dist:win
+          - os: macos-latest
+            label: macOS
+            cmd: dist:mac
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Dependencies installieren
+        run: npm ci
+
+      - name: ${{ matrix.label }}-Artefakte bauen
+        run: npm run ${{ matrix.cmd }}
+        env:
+          # Keine Code-Signierung in CI; verhindert Zertifikatsuche
+          # (Windows-rcedit/Signierung, macOS-Notarisierung).
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          CSC_KEY_PASSWORD: ""
+          APPLE_ID: ""
+          APPLE_APP_SPECIFIC_PASSWORD: ""
+          APPLE_TEAM_ID: ""
+
+      - name: Artefakte hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultimate-spotify-${{ matrix.label }}
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release erstellen
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Artefakte herunterladen
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist-assets
+
+      - name: Release mit allen Artefakten erstellen
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-assets/*.AppImage
+            dist-assets/*.deb
+            dist-assets/*.exe
+            dist-assets/*.dmg
+            dist-assets/*.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            ## Ultimate Spotify ${{ github.ref_name }}
+
+            Downloads:
+
+            - **Linux (AppImage):** tragbare Einzeldatei, keine Installation nötig —
+              `chmod +x UltimateSpotify-*-linux-*.AppImage` und starten.
+              Voraussetzungen: PipeWire/PulseAudio, `ffmpeg`; Soloist für den Live-Modus
+              (siehe README). Audio-Hub und Visualizer-Capture sind Linux/PipeWire-Features.
+            - **Linux (.deb):** für Debian/Ubuntu und Derivate — `sudo apt install ./UltimateSpotify-*-linux-*.deb`.
+            - **Windows (Installer):** klassisches Setup (NSIS) mit Deinstallationseintrag.
+            - **Windows (Portable):** ohne Installation auszuführen.
+            - **macOS (DMG/ZIP, Apple Silicon):** DMG öffnen und App in den Programme-Ordner
+              ziehen (oder die ZIP-Version direkt entpacken). Die Builds sind unsigniert:
+              beim ersten Start ggf. Rechtsklick → „Öffnen“ oder
+              `xattr -dr com.apple.quarantine "Ultimate Spotify.app"` ausführen.
+
+            Hinweise: Alle Builds sind unsigniert (Windows-SmartScreen ggf. über
+            „Weitere Informationen“ → „Trotzdem ausführen“ umgehen). Auf Windows und
+            macOS laufen Demo-Modus, Anzeige per Soloist-WebSocket und Lyrics;
+            Audio-Hub, PipeWire-Capture und die Soloist-Installation sind
+            Linux-spezifisch (Details im README, Abschnitt „Grenzen & Roadmap“).
