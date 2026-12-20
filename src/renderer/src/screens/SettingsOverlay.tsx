@@ -444,55 +444,106 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             </div>
             <div style={{ marginTop: 10 }}>
               <label>Auto-Szenen</label>
+              <div className="sp-field-hint">
+                <b>So funktioniert's:</b> Szenennamen antippen = Szene läuft sofort (Einzelscreen).
+                Der Schalter <b>Auto: An/Aus</b> rechts legt fest, ob die Szene im Auto-Modus vorkommen darf.
+              </div>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+                <span className="sp-field-hint" style={{ margin: 0 }}>
+                  Im Auto-Modus aktiv: <b>{resolveAutoPool(draft.visualAutoScenes).length} von {AUTO_SCENES.length}</b> Szenen
+                </span>
+                <div className="sp-mode-toggle" role="group" aria-label="Auto-Szenen Schnellwahl" style={{ marginTop: 0 }}>
+                  <button type="button" onClick={() => update('visualAutoScenes', [...AUTO_SCENES])}>
+                    Alle an
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update('visualAutoScenes', undefined)}
+                    title="Auto-Auswahl auf den Standard zurücksetzen (alle Szenen)"
+                  >
+                    Zurücksetzen
+                  </button>
+                </div>
+              </div>
               {SCENE_CATEGORY_ORDER.map((cat) => {
                 const keys = AUTO_SCENES.filter((k) => SCENE_CATEGORIES[k] === cat)
                 if (keys.length === 0) return null
+                const enabledSet = new Set(resolveAutoPool(draft.visualAutoScenes))
+                const applyPool = (next: Set<string>) => {
+                  if (next.size === 0) return
+                  update('visualAutoScenes', AUTO_SCENES.filter((k) => next.has(k)))
+                }
                 return (
-                  <div key={cat}>
-                    <div className="sp-field-hint">
-                      <b>{SCENE_CATEGORY_LABELS[cat] ?? cat}</b>
+                  <div key={cat} style={{ marginTop: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                      <span className="sp-field-hint" style={{ margin: 0 }}>
+                        <b>{SCENE_CATEGORY_LABELS[cat] ?? cat}</b>
+                      </span>
+                      <span>
+                        <button
+                          type="button"
+                          className="sp-scene-text-button"
+                          onClick={() => {
+                            const next = new Set(enabledSet)
+                            keys.forEach((k) => next.add(k))
+                            applyPool(next)
+                          }}
+                        >
+                          Alle
+                        </button>
+                        <button
+                          type="button"
+                          className="sp-scene-text-button"
+                          onClick={() => {
+                            const next = new Set(enabledSet)
+                            keys.forEach((k) => next.delete(k))
+                            applyPool(next)
+                          }}
+                        >
+                          Keine
+                        </button>
+                      </span>
                     </div>
-                    <div className="sp-mode-toggle" role="group" aria-label={'Szenen: ' + (SCENE_CATEGORY_LABELS[cat] ?? cat)} style={{ marginTop: 4, marginBottom: 8 }}>
-                      {keys.map((key) => {
-                        const enabled = resolveAutoPool(draft.visualAutoScenes).includes(key)
-                        const isMode = (draft.visualMode ?? 'auto') === key
-                        return (
-                          <span key={key} style={{ display: 'inline-flex', gap: 4 }}>
-                            <button
-                              type="button"
-                              aria-pressed={isMode}
-                              className={isMode ? 'is-active' : ''}
-                              title="Als Einzelscreen anzeigen"
-                              onClick={() => update('visualMode', key as VisualMode)}
-                            >
-                              {sceneDisplayName(key)}
-                              {isMode ? ' ●' : ''}
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={enabled}
-                              className={enabled ? 'is-active' : ''}
-                              title="Im Auto-Modus rotieren"
-                              onClick={() => {
-                                const next = new Set(resolveAutoPool(draft.visualAutoScenes))
-                                if (enabled) next.delete(key)
-                                else next.add(key)
-                                if (next.size === 0) return
-                                update('visualAutoScenes', AUTO_SCENES.filter((k) => next.has(k)))
-                              }}
-                            >
-                              {enabled ? 'Auto ✓' : 'Auto ○'}
-                            </button>
-                          </span>
-                        )
-                      })}
-                    </div>
+                    {keys.map((key) => {
+                      const enabled = enabledSet.has(key)
+                      const isMode = (draft.visualMode ?? 'auto') === key
+                      return (
+                        <div key={key} className="sp-scene-choice-row">
+                          <button
+                            type="button"
+                            className={'scene-name-button' + (isMode ? ' is-active' : '')}
+                            aria-pressed={isMode}
+                            title="Szene sofort anzeigen (Einzelscreen)"
+                            onClick={() => update('visualMode', key as VisualMode)}
+                          >
+                            {sceneDisplayName(key)}
+                            {isMode ? ' ● läuft' : ''}
+                          </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={sceneDisplayName(key) + ' im Auto-Modus'}
+                            className={'auto-toggle-button' + (enabled ? ' is-active' : '')}
+                            title="Im Auto-Modus vorkommen lassen"
+                            onClick={() => {
+                              const next = new Set(enabledSet)
+                              if (enabled) next.delete(key)
+                              else next.add(key)
+                              applyPool(next)
+                            }}
+                          >
+                            {enabled ? 'Auto: An ✓' : 'Auto: Aus'}
+                          </button>
+                        </div>
+                      )
+                    })}
                   </div>
                 )
               })}
               <div className="sp-field-hint">
-                Nur für den Auto-Modus: welche Szenen die Regie durchrotieren darf. Mindestens eine bleibt aktiv;
-                Einzelscreen-Modi (z. B. MLG) sind davon unabhängig.
+                Die Schalter gelten nur für den Auto-Modus. Einzelscreen-Modi laufen unabhängig davon.
+                Mindestens eine Szene muss im Auto-Modus bleiben.
               </div>
             </div>
 

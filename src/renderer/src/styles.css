@@ -3092,6 +3092,63 @@ kbd {
   pointer-events: none;
 }
 
+.sp-scene-choice-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 5px;
+}
+
+.sp-scene-choice-row button {
+  padding: 7px 14px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #b3b3b3;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.sp-scene-choice-row button:hover:not(.is-active) {
+  color: #fff;
+}
+
+.sp-scene-choice-row button.is-active {
+  background: #1ed760;
+  color: #000;
+}
+
+.sp-scene-choice-row button.scene-name-button {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-scene-choice-row button.auto-toggle-button {
+  flex: 0 0 auto;
+  min-width: 108px;
+}
+
+.sp-scene-text-button {
+  background: none;
+  border: none;
+  color: #1ed760;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 5px;
+}
+
+.sp-scene-text-button:hover {
+  text-decoration: underline;
+}
+
 .sp-mlg-video {
   position: absolute;
   inset: 0;
