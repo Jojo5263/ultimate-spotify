@@ -41,7 +41,7 @@
       "out/**",
       "package.json"
     ],
-    "artifactName": "UltimateSpotify-${version}-${os}-${arch}.${ext}",
+    "artifactName": "UltimateSpotify-${version}-${os}-${target}-${arch}.${ext}",
     "generateUpdatesFilesForAllChannels": false,
     "linux": {
       "target": [
