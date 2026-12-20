@@ -16,6 +16,7 @@ import { IdleJam } from './screens/IdleJam'
 import { Pairing } from './screens/Pairing'
 import { SoloistOffline } from './screens/SoloistOffline'
 import { SettingsOverlay } from './screens/SettingsOverlay'
+import { HowToModal } from './components/HowToModal'
 
 const DEMO_JAM_URL = 'https://spotify.link/partyfy-demo-jam'
 
@@ -37,6 +38,7 @@ const EMPTY_QUEUE: { previous: QueueEntry[]; upcoming: QueueEntry[] } = { previo
 export default function App(): React.JSX.Element {
   const { state, settings } = usePartyfy()
   const [showSettings, setShowSettings] = useState(false)
+  const [showHowTo, setShowHowTo] = useState(false)
   const [karaokeOpen, setKaraokeOpen] = useState(false)
   const [hubOpen, setHubOpen] = useState(false)
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
@@ -179,6 +181,11 @@ export default function App(): React.JSX.Element {
         return
       }
       if (e.key === 'Escape') {
+        if (showHowTo) {
+          e.preventDefault()
+          setShowHowTo(false)
+          return
+        }
         if (showSettings) {
           e.preventDefault()
           setShowSettings(false)
@@ -219,7 +226,7 @@ export default function App(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showSettings, karaokeOpen, hubOpen, track, settings?.hostSkipShortcut, hostSkipAction])
+  }, [showSettings, showHowTo, karaokeOpen, hubOpen, track, settings?.hostSkipShortcut, hostSkipAction])
 
   const style = {
     '--p1': palette.primary,
@@ -265,9 +272,9 @@ export default function App(): React.JSX.Element {
         queue={queue}
         settings={shellSettings}
         deviceName={deviceName}
-       
         pausedTrack={pausedTrack}
         pausedArtist={pausedArtist}
+        onOpenHowTo={() => setShowHowTo(true)}
       />
     )
   } else if (preview === 'pairing') {
@@ -278,7 +285,7 @@ export default function App(): React.JSX.Element {
       <Pairing
         deviceName={state?.auth.deviceName || 'Party Screen'}
         soloistUrl={settings.soloistUrl}
-       
+        onOpenHowTo={() => setShowHowTo(true)}
       />
     )
   } else if (preview === 'offline') {
@@ -286,7 +293,7 @@ export default function App(): React.JSX.Element {
     screenKey = 'offline'
     queue = EMPTY_QUEUE
     content = (
-      <SoloistOffline soloistUrl={settings.soloistUrl} error="Verbindung abgelehnt (ECONNREFUSED)" />
+      <SoloistOffline soloistUrl={settings.soloistUrl} error="Verbindung abgelehnt (ECONNREFUSED)" onOpenHowTo={() => setShowHowTo(true)} />
     )
   } else if (demoActive) {
     deviceName = demo.auth.deviceName
@@ -303,8 +310,8 @@ export default function App(): React.JSX.Element {
           contextName={playback.contextName}
           queue={queue}
           deviceName={deviceName}
-         
           playback={playback} lyrics={lyricsState.lyrics} mainLyricsEnabled={settings.mainLyricsEnabled ?? true} lyricOffsetMs={settings.lyricOffsetMs ?? 0} mode={settings.karaokeMode ?? 'precise'} onKaraoke={() => setKaraokeOpen(true)}
+          onOpenHowTo={() => setShowHowTo(true)}
         />
       )
     } else {
@@ -316,9 +323,9 @@ export default function App(): React.JSX.Element {
           queue={queue}
           settings={settings}
           deviceName={deviceName}
-         
           pausedTrack={pausedTrack}
           pausedArtist={pausedArtist}
+          onOpenHowTo={() => setShowHowTo(true)}
         />
       )
     }
@@ -330,12 +337,12 @@ export default function App(): React.JSX.Element {
     mode = 'offline'
     screenKey = 'offline'
     queue = EMPTY_QUEUE
-    content = <SoloistOffline soloistUrl={state.soloistUrl || settings.soloistUrl} error={state.error} />
+    content = <SoloistOffline soloistUrl={state.soloistUrl || settings.soloistUrl} error={state.error} onOpenHowTo={() => setShowHowTo(true)} />
   } else if (!state.auth.loggedIn) {
     mode = 'pairing'
     screenKey = 'pairing'
     queue = EMPTY_QUEUE
-    content = <Pairing deviceName={state.auth.deviceName} soloistUrl={state.soloistUrl} />
+    content = <Pairing deviceName={state.auth.deviceName} soloistUrl={state.soloistUrl} onOpenHowTo={() => setShowHowTo(true)} />
   } else {
     deviceName = state.auth.deviceName || 'Party Screen'
     queue = state.queue
@@ -349,8 +356,8 @@ export default function App(): React.JSX.Element {
           contextName={playback.contextName}
           queue={queue}
           deviceName={deviceName}
-         
           playback={playback} lyrics={lyricsState.lyrics} mainLyricsEnabled={settings.mainLyricsEnabled ?? true} lyricOffsetMs={settings.lyricOffsetMs ?? 0} mode={settings.karaokeMode ?? 'precise'} onKaraoke={() => setKaraokeOpen(true)}
+          onOpenHowTo={() => setShowHowTo(true)}
         />
       )
     } else {
@@ -364,9 +371,9 @@ export default function App(): React.JSX.Element {
           queue={queue}
           settings={settings}
           deviceName={deviceName}
-         
           pausedTrack={pausedTrack}
           pausedArtist={pausedArtist}
+          onOpenHowTo={() => setShowHowTo(true)}
         />
       )
     }
@@ -400,6 +407,10 @@ export default function App(): React.JSX.Element {
           </motion.div>
         </AnimatePresence>
       </SpotifyShell>
+
+      <AnimatePresence>
+        {showHowTo ? <HowToModal key="howto" onClose={() => setShowHowTo(false)} /> : null}
+      </AnimatePresence>
 
       <AnimatePresence>
         {karaokeOpen && track && playback ? (

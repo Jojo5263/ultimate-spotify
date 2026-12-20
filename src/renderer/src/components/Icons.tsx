@@ -193,30 +193,22 @@ export function IconClose(props: IconProps): React.JSX.Element {
   )
 }
 
-export function IconWarning(props: IconProps): React.JSX.Element {
+export function IconHelp(props: IconProps): React.JSX.Element {
   return (
     <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
-      <path d="M12 3.5 2.8 19.5h18.4L12 3.5Z" />
-      <path d="M12 9.5v4.5M12 17.2v.1" />
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+      <path d="M12 17h.01" />
     </svg>
   )
 }
 
 export function IconMic(props: IconProps): React.JSX.Element {
   return (
-    <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" {...props}>
-      <rect x="9" y="3" width="6" height="11" rx="3" />
-      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
-    </svg>
-  )
-}
-
-export function IconVisuals(props: IconProps): React.JSX.Element {
-  return (
     <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>
-      <path d="M6 3.5 7.1 6.7 10.3 7.8 7.1 8.9 6 12.1 4.9 8.9 1.7 7.8 4.9 6.7Z" />
-      <path d="M17.5 10.5 18.3 12.8 20.6 13.6 18.3 14.4 17.5 16.7 16.7 14.4 14.4 13.6 16.7 12.8Z" />
-      <path d="M5 17.5c1.4 2.3 3.6 3.5 7 3.5 3 0 5.4-1.4 6.6-3.4" />
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 10a7 7 0 0 0 14 0" />
+      <path d="M12 17v4M8 21h8" />
     </svg>
   )
 }
@@ -224,8 +216,27 @@ export function IconVisuals(props: IconProps): React.JSX.Element {
 export function IconRefresh(props: IconProps): React.JSX.Element {
   return (
     <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" {...props}>
-      <path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" />
-      <path d="M18.5 3.5v4h-4M5.5 20.5v-4h4" />
+      <path d="M21 2v6h-6" />
+      <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+      <path d="M3 22v-6h6" />
+      <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+    </svg>
+  )
+}
+
+export function IconVisuals(props: IconProps): React.JSX.Element {
+  return (
+    <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M2 12h3l3-9 4 18 3-9h3" />
+    </svg>
+  )
+}
+
+export function IconWarning(props: IconProps): React.JSX.Element {
+  return (
+    <svg {...base} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M12 3.5 2.8 19.5h18.4L12 3.5Z" />
+      <path d="M12 9.5v4.5M12 17.2v.1" />
     </svg>
   )
 }

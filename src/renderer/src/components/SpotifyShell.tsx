@@ -4,6 +4,7 @@ import type { PlaybackSnapshot, QueueEntry, Settings, TrackHistoryEntry, TrackIn
 import {
   IconDevices,
   IconHeart,
+  IconHelp,
   IconHome,
   IconLibrary,
   IconMusic,
@@ -258,9 +259,11 @@ export function SpotifyShell({
 }
 
 export function MainTopbar({
-  deviceName
+  deviceName,
+  onOpenHowTo
 }: {
   deviceName: string
+  onOpenHowTo: () => void
 }): React.JSX.Element {
   return (
     <header className="sp-topbar">
@@ -271,6 +274,10 @@ export function MainTopbar({
         </span>
       </div>
       <div className="sp-topbar-right">
+        <button className="sp-howto-btn" onClick={onOpenHowTo} title="Kurzanleitung &amp; Schnelleinstieg">
+          <IconHelp className="sp-ico" />
+          <span>How-To / Hilfe</span>
+        </button>
         <span className="sp-top-hint">F1 · Einstellungen</span>
         <SpClock className="sp-clock" />
         <span className="sp-avatar" aria-hidden>

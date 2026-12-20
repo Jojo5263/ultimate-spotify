@@ -18,6 +18,7 @@ type Props = {
   lyricOffsetMs: number
   mode: KaraokeMode
   onKaraoke: () => void
+  onOpenHowTo: () => void
 }
 
 /**
@@ -98,14 +99,15 @@ export function NowPlaying({
   mainLyricsEnabled,
   lyricOffsetMs,
   mode,
-  onKaraoke
+  onKaraoke,
+  onOpenHowTo
 }: Props): React.JSX.Element {
   return (
     <div className="sp-now">
       <div className="sp-now-bg" aria-hidden>
         <VisualizerBackground />
       </div>
-      <MainTopbar deviceName={deviceName} />
+      <MainTopbar deviceName={deviceName} onOpenHowTo={onOpenHowTo} />
 
       <section className="sp-hero">
         <AnimatePresence mode="wait">
