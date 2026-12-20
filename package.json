@@ -23,11 +23,11 @@
     "test:hub": "node --test hub/test/",
     "test": "node --test test/ hub/test/",
     "typecheck": "tsc --noEmit",
-    "dist": "npm run build && electron-builder",
-    "dist:linux": "npm run build && electron-builder --linux",
-    "dist:win": "npm run build && electron-builder --win",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "pack": "npm run build && electron-builder --dir"
+    "dist": "npm run build && electron-builder --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "pack": "npm run build && electron-builder --dir --publish never"
   },
   "build": {
     "appId": "io.github.jojo5263.ultimate-spotify",
