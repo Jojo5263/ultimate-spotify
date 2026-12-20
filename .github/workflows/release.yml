@@ -7,8 +7,22 @@ on:
 
 jobs:
   release:
-    name: Build & Release
-    runs-on: ubuntu-latest
+    name: Build & Release (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: --linux
+            name: Linux (AppImage & deb)
+          - os: windows-latest
+            target: --win
+            name: Windows (Setup & Portable EXE)
+          - os: macos-latest
+            target: --mac
+            name: macOS (DMG & ZIP)
+
+    runs-on: ${{ matrix.os }}
 
     permissions:
       contents: write
@@ -25,9 +39,9 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Build & Package (Linux, Windows, macOS)
+      - name: Build & Package
         run: |
           npm run build
-          npx electron-builder --linux --win --mac --publish always
+          npx electron-builder ${{ matrix.target }} --publish always
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
