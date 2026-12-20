@@ -104,6 +104,29 @@ export function terrainRow(spectrum: readonly number[], cols: number): number[] 
   return out
 }
 
+/**
+ * Scroll-Geschwindigkeit des FFT-Terrains in Zeilen/s: 2 Zeilen pro
+ * Beat als Basis (BPM-gekoppelt), macroEnergy beschleunigt weich,
+ * QUIET und Reduced Motion bremsen. Pure Funktion (testbar).
+ */
+export function terrainScrollSpeed(
+  bpm: number | null | undefined,
+  macroEnergy: number,
+  quiet: boolean,
+  reducedMotion: boolean,
+  speed: number
+): number {
+  const safeBpm = bpm && bpm > 0 ? bpm : 120
+  const base = (safeBpm / 60) * 2
+  return (
+    base *
+    (0.45 + 0.85 * clamp01(macroEnergy)) *
+    (quiet ? 0.45 : 1) *
+    (reducedMotion ? 0.3 : 1) *
+    Math.max(0.1, speed)
+  )
+}
+
 /* ---------------- Gray-Scott (Reaktion-Diffusion) ---------------- */
 
 export type GrayScottParams = { F: number; k: number }

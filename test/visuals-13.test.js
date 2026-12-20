@@ -12,6 +12,7 @@ import {
   spectrumCentroid,
   stepGrayScott,
   terrainRow,
+  terrainScrollSpeed,
   waveDirectionForBar,
   xyMonoPoint,
   xyStereoPoint
@@ -138,6 +139,18 @@ describe('Spektrum-Helfer', () => {
     assert.equal(row.length, 48)
     assert.ok(row.every((v) => v >= 0 && v <= 1))
     assert.ok((row[47] ?? 0) > (row[0] ?? 0), 'hohe Bänder rechts höher')
+  })
+})
+
+describe('FFT-Terrain Scroll-Geschwindigkeit', () => {
+  test('BPM/Makro skalieren, QUIET + Reduced Motion bremsen', () => {
+    const base = terrainScrollSpeed(120, 0.5, false, false, 1)
+    assert.ok(base > 0)
+    assert.ok(terrainScrollSpeed(60, 0.5, false, false, 1) < base, 'halbes Tempo = langsamer')
+    assert.ok(terrainScrollSpeed(120, 1, false, false, 1) > terrainScrollSpeed(120, 0, false, false, 1), 'mehr Energie = schneller')
+    assert.ok(terrainScrollSpeed(120, 0.5, true, false, 1) < base, 'QUIET bremst')
+    assert.ok(terrainScrollSpeed(120, 0.5, false, true, 1) < base, 'Reduced Motion bremst')
+    assert.ok(terrainScrollSpeed(null, 0.5, false, false, 1) > 0, 'Fallback-BPM 120')
   })
 })
 

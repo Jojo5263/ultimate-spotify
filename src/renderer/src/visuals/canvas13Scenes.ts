@@ -19,6 +19,7 @@ import {
   spectrumCentroid,
   stepGrayScott,
   terrainRow,
+  terrainScrollSpeed,
   waveDirectionForBar,
   xyMonoPoint
 } from './viz13Logic.ts'
@@ -41,6 +42,8 @@ export abstract class CanvasSceneBase implements VisualScene {
   protected logicalW = 2
   protected logicalH = 2
   protected scaleF = 1
+  /** Interne Auflösung relativ zur Stage (schwere Szenen < 1). */
+  protected renderScaleFactor = 1
   protected time = 0
   protected lastAudio: AudioState | null = null
   protected lastFx: SceneFx | null = null
@@ -61,6 +64,10 @@ export abstract class CanvasSceneBase implements VisualScene {
     this.logicalW = Math.max(2, width)
     this.logicalH = Math.max(2, height)
     this.scaleF = Math.max(0.2, scale)
+    if (this.canvas) {
+      this.canvas.width = Math.max(2, Math.round(width * this.scaleF * this.renderScaleFactor))
+      this.canvas.height = Math.max(2, Math.round(height * this.scaleF * this.renderScaleFactor))
+    }
   }
 
   update(dt: number, audio: AudioState, fx: SceneFx): void {
@@ -760,29 +767,49 @@ const TERRAIN_ROWS = 48
 
 export class FftTerrainScene extends CanvasSceneBase {
   private ring = new RingBuffer<number[]>(TERRAIN_ROWS)
-  private lastPhaseQ = -1
+  /** Kontinuierliche Scroll-Position in Zeilen (für flüssige Bewegung). */
+  private scrollPos = 0
+  private lastPushed = 0
+  private skyGrad: CanvasGradient | null = null
+  private skyGradH = 0
+  private sunGrad: CanvasGradient | null = null
+  private sunGradKey = ''
 
   constructor() {
     super('fft-terrain-flyover', 'FFT-Terrain · Überflug', 'generative-world')
+    this.renderScaleFactor = 0.78
     const flat = terrainRow([], TERRAIN_COLS)
     for (let i = 0; i < TERRAIN_ROWS; i += 1) this.ring.push([...flat])
   }
 
+  private pushRow(audio: AudioState): void {
+    const row = terrainRow(audio.spectrum ?? [], TERRAIN_COLS)
+    const bassBoost = 1 + clamp01(audio.bassHold ?? 0) * 0.7
+    const macro = clamp01(audio.macroEnergy ?? 0)
+    for (let i = 0; i < row.length; i += 1) {
+      let v = row[i] ?? 0
+      if (i < 12) v *= bassBoost
+      v += macro * 0.08 * Math.sin(i * 0.8 - (audio.barIndex ?? 0) * 1.3)
+      row[i] = clamp01(v)
+    }
+    this.ring.push(row)
+  }
+
   override update(dt: number, audio: AudioState, fx: SceneFx): void {
     super.update(dt, audio, fx)
-    const q = Math.floor((audio.beatPhase ?? 0) * 2)
-    if (q !== this.lastPhaseQ) {
-      this.lastPhaseQ = q
-      const row = terrainRow(audio.spectrum ?? [], TERRAIN_COLS)
-      const bassBoost = 1 + clamp01(audio.bassHold ?? 0) * 0.7
-      const macro = clamp01(audio.macroEnergy ?? 0)
-      for (let i = 0; i < row.length; i += 1) {
-        let v = row[i] ?? 0
-        if (i < 12) v *= bassBoost
-        v += macro * 0.08 * Math.sin(i * 0.8 - (audio.barIndex ?? 0) * 1.3)
-        row[i] = clamp01(v)
-      }
-      this.ring.push(row)
+    const dtSec = Math.max(0, Math.min(0.05, dt))
+    const rowsPerSec = terrainScrollSpeed(
+      audio.bpm,
+      audio.macroEnergy ?? 0,
+      audio.songState === 'quiet',
+      fx.reducedMotion,
+      fx.speed
+    )
+    this.scrollPos += dtSec * rowsPerSec
+    const whole = Math.floor(this.scrollPos)
+    while (this.lastPushed < whole) {
+      this.pushRow(audio)
+      this.lastPushed += 1
     }
   }
 
@@ -791,42 +818,60 @@ export class FftTerrainScene extends CanvasSceneBase {
     const audio = this.lastAudio
     if (!fx || !audio) return
     const horizonY = h * 0.62
-    const sky = ctx.createLinearGradient(0, 0, 0, horizonY)
-    sky.addColorStop(0, cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.75)))
-    sky.addColorStop(0.7, cssColor(lerpRgb(fx.palette.secondary, [0, 0, 0], 0.35)))
-    sky.addColorStop(1, cssColor(fx.palette.accent, 0.85))
-    ctx.fillStyle = sky
+    if (!this.skyGrad || this.skyGradH !== Math.round(horizonY)) {
+      this.skyGradH = Math.round(horizonY)
+      const sky = ctx.createLinearGradient(0, 0, 0, horizonY)
+      sky.addColorStop(0, cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.75)))
+      sky.addColorStop(0.7, cssColor(lerpRgb(fx.palette.secondary, [0, 0, 0], 0.35)))
+      sky.addColorStop(1, cssColor(fx.palette.accent, 0.85))
+      this.skyGrad = sky
+    }
+    ctx.fillStyle = this.skyGrad
     ctx.fillRect(0, 0, w, horizonY)
     ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.82))
     ctx.fillRect(0, horizonY, w, h - horizonY)
 
-    // Sonne aus dem Cover-Gradienten hinter dem Horizont.
+    // Sonne aus dem Cover-Gradienten hinter dem Horizont (gecacht).
     const sunR = Math.min(w, h) * 0.24
-    const sunGrad = ctx.createLinearGradient(0, horizonY - sunR, 0, horizonY + sunR)
-    sunGrad.addColorStop(0, cssColor(fx.palette.accent))
-    sunGrad.addColorStop(1, cssColor(fx.palette.secondary))
+    const sunKey = Math.round(sunR) + '|' + Math.round(horizonY)
+    if (!this.sunGrad || this.sunGradKey !== sunKey) {
+      this.sunGradKey = sunKey
+      const sunGrad = ctx.createLinearGradient(0, horizonY - sunR, 0, horizonY + sunR)
+      sunGrad.addColorStop(0, cssColor(fx.palette.accent))
+      sunGrad.addColorStop(1, cssColor(fx.palette.secondary))
+      this.sunGrad = sunGrad
+    }
     ctx.beginPath()
     ctx.arc(w / 2, horizonY, sunR, 0, Math.PI * 2)
-    ctx.fillStyle = sunGrad
+    ctx.fillStyle = this.sunGrad
     ctx.fill()
     ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.6), 0.9)
     for (let i = 0; i < 3; i += 1) {
       ctx.fillRect(w / 2 - sunR, horizonY + sunR * (0.25 + i * 0.22), sunR * 2, 2 + i * 3)
     }
 
-    const rows = this.ring.toArrayNewestFirst()
+    const frac = this.scrollPos - Math.floor(this.scrollPos)
+    const rowCount = this.ring.length
     const downbeatGlow = audio.isDownbeat ? clamp01(audio.downbeatPulse ?? 0) : 0
-    for (let idx = rows.length - 1; idx >= 0; idx -= 1) {
-      const row = rows[idx]
-      if (!row) continue
-      const f = rows.length <= 1 ? 1 : 1 - idx / (rows.length - 1)
+    for (let idx = rowCount - 1; idx >= 0; idx -= 1) {
+      const f = rowCount <= 1 ? 1 : 1 - idx / (rowCount - 1)
+      // Ferne Zeilen ausdünnen (spart Strokes nahe dem Horizont).
+      if (f < 0.3 && idx % 2 === 1) continue
       const yBase = horizonY + (h - horizonY) * Math.pow(f, 1.75)
       const spread = 0.3 + 0.85 * f
       const maxH = (h - horizonY) * (0.14 + 0.5 * f)
+      // Kontinuierlich zwischen zwei Ring-Zeilen interpolieren.
+      const sampleIdx = idx + frac
+      const rowA = this.ring.getFromNewest(Math.floor(sampleIdx))
+      const rowB = this.ring.getFromNewest(Math.floor(sampleIdx) + 1) ?? rowA
+      if (!rowA) continue
       ctx.beginPath()
       for (let c = 0; c < TERRAIN_COLS; c += 1) {
+        const va = rowA[c] ?? 0
+        const vb = rowB ? (rowB[c] ?? 0) : va
+        const hv = va + (vb - va) * frac
         const px = w / 2 + (c / (TERRAIN_COLS - 1) - 0.5) * w * spread * 1.2
-        const py = yBase - (row[c] ?? 0) * maxH * (0.35 + 0.65 * f)
+        const py = yBase - hv * maxH * (0.35 + 0.65 * f)
         if (c === 0) ctx.moveTo(px, py)
         else ctx.lineTo(px, py)
       }
@@ -835,8 +880,8 @@ export class FftTerrainScene extends CanvasSceneBase {
       ctx.lineWidth = 1 + 1.8 * f
       ctx.stroke()
       if (idx < 4) {
-        ctx.lineTo(w / 2 + w * 0.6 * spread, yBase + (h - yBase))
-        ctx.lineTo(w / 2 - w * 0.6 * spread, yBase + (h - yBase))
+        ctx.lineTo(w / 2 + w * 0.6 * spread, h)
+        ctx.lineTo(w / 2 - w * 0.6 * spread, h)
         ctx.closePath()
         ctx.fillStyle = 'rgba(5,2,20,0.16)'
         ctx.fill()
