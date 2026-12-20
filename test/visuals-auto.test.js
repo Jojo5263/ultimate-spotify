@@ -145,6 +145,7 @@ describe('Illuminati- und MLG-Szene (separat)', () => {
     const scene = new IlluminatiScene()
     assert.equal(scene.id, 'illuminati')
     assert.equal(scene.category, 'illuminati')
+    assert.equal(scene.style.texture, true)
     const calls = fakeSceneRender(scene)
     assert.ok(calls > 40, `Render-Aufrufe zu wenige: ${calls}`)
     assert.equal(scene.shades, 0)

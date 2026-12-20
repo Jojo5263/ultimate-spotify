@@ -24,6 +24,8 @@ export type TriangleEyeStyle = {
   glitchSlices: boolean
   /** Sonnenbrille auf dem Auge beim Drop (nur MLG). */
   shades: boolean
+  /** Gebündeltes Pyramiden-Bild (Meme-Vorlage) statt prozeduraler Pyramide. */
+  texture?: boolean
   /** Hintergrund-Partikel: ruhiger Staub oder MLG-Blasen. */
   particles: 'dust' | 'bubbles'
   sparkleCount: number
@@ -41,6 +43,8 @@ export type TriangleEyeStyle = {
     sizeFactor: number
     rgbCopies: boolean
     letterSpacing?: string
+    position?: 'bottom' | 'top-left'
+    color?: 'accent' | 'white'
   }
 }
 
@@ -72,6 +76,25 @@ export class TriangleEyeScene implements VisualScene {
   private shades = 0
   private lastFx: SceneFx | null = null
   private lastAudio: AudioState | null = null
+  private pyramidImg: HTMLImageElement | null = null
+  private pyramidLoadStarted = false
+
+  /** Meme-Pyramide einmalig laden (nur Browser; Node-Tests überspringen den Import). */
+  private ensurePyramidImage(): void {
+    if (!this.style.texture || this.pyramidImg || this.pyramidLoadStarted) return
+    if (typeof Image === 'undefined') return
+    this.pyramidLoadStarted = true
+    void import('./assets/illuminati-pyramid.png')
+      .then((mod) => {
+        const url = (mod as { default: string }).default
+        const img = new Image()
+        img.onload = () => {
+          this.pyramidImg = img
+        }
+        img.src = url
+      })
+      .catch(() => {})
+  }
 
   constructor(style: TriangleEyeStyle) {
     this.style = style
@@ -115,6 +138,11 @@ export class TriangleEyeScene implements VisualScene {
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     ctx.scale(dpr, dpr)
+    this.ensurePyramidImage()
+    const texImg =
+      st.texture && this.pyramidImg && this.pyramidImg.complete && this.pyramidImg.naturalWidth > 0
+        ? this.pyramidImg
+        : null
 
     const w = this.logicalW
     const h = this.logicalH
@@ -263,6 +291,16 @@ export class TriangleEyeScene implements VisualScene {
       ctx.lineTo(cx + R * 0.92 * scale + dx, cy + R * 0.78 * scale + dy)
       ctx.closePath()
     }
+    if (texImg) {
+      ctx.save()
+      ctx.translate(cx, cy)
+      ctx.rotate(rot)
+      ctx.translate(-cx, -cy)
+      const imgH = R * 1.78
+      const imgW = imgH * (texImg.naturalWidth / Math.max(1, texImg.naturalHeight))
+      ctx.drawImage(texImg, cx - imgW / 2 + hatJitter, cy - R * 0.11 - imgH / 2, imgW, imgH)
+      ctx.restore()
+    } else {
     ctx.save()
     ctx.translate(cx, cy)
     ctx.rotate(rot)
@@ -293,6 +331,7 @@ export class TriangleEyeScene implements VisualScene {
       ctx.stroke()
     }
     ctx.restore()
+    }
 
     // Basis-Pedestal: leuchtende Linie + Bodenschatten.
     ctx.beginPath()
@@ -328,6 +367,7 @@ export class TriangleEyeScene implements VisualScene {
       ctx.arc(cx, eyeY, auraR, 0, Math.PI * 2)
       ctx.fill()
     }
+    if (!texImg) {
     ctx.save()
     ctx.translate(cx, eyeY)
     ctx.scale(1, Math.max(0.12, blinkScale))
@@ -360,6 +400,7 @@ export class TriangleEyeScene implements VisualScene {
     ctx.fillStyle = 'rgba(255,255,255,0.9)'
     ctx.fill()
     ctx.restore()
+    }
 
     // Sonnenbrille (nur MLG-Szene) – fährt bei Drop/Snare-Akzent herunter.
     if (st.shades && this.shades > 0.02) {
@@ -426,11 +467,13 @@ export class TriangleEyeScene implements VisualScene {
     const labelSize = Math.max(16, Math.min(w, h) * 0.052 * st.label.sizeFactor)
     ctx.save()
     ctx.font = st.label.weight + ' ' + labelSize + 'px ' + st.label.family
-    ctx.textAlign = 'center'
+    const topLeft = st.label.position === 'top-left'
+    ctx.textAlign = topLeft ? 'left' : 'center'
     ctx.textBaseline = 'middle'
     const canvas2d = ctx as unknown as { letterSpacing?: string }
     if (st.label.letterSpacing) canvas2d.letterSpacing = st.label.letterSpacing
-    const labelY = st.label.sub ? h * 0.885 : h * 0.93
+    const labelX = topLeft ? Math.max(16, w * 0.02) : cx
+    const labelY = topLeft ? Math.max(118, h * 0.115) : st.label.sub ? h * 0.885 : h * 0.93
     const labelAlpha = (0.5 + 0.3 * fx.intensity) * (gentle ? 0.7 : 1)
     if (st.label.rgbCopies) {
       const copies: Array<[number, string]> = [
@@ -440,16 +483,19 @@ export class TriangleEyeScene implements VisualScene {
       for (const pair of copies) {
         ctx.fillStyle = pair[1]
         ctx.globalAlpha = labelAlpha
-        ctx.fillText(st.label.text, cx + pair[0] + hatJitter * 0.5, labelY)
+        ctx.fillText(st.label.text, labelX + pair[0] + hatJitter * 0.5, labelY)
       }
       ctx.globalAlpha = 1
     }
-    ctx.fillStyle = cssColor(fx.palette.accent, labelAlpha)
-    ctx.fillText(st.label.text, cx + hatJitter * 0.5, labelY)
+    ctx.fillStyle =
+      st.label.color === 'white'
+        ? 'rgba(255,255,255,' + labelAlpha + ')'
+        : cssColor(fx.palette.accent, labelAlpha)
+    ctx.fillText(st.label.text, labelX + hatJitter * 0.5, labelY)
     if (st.label.sub) {
       ctx.font = '800 ' + Math.max(11, labelSize * 0.38) + 'px system-ui, sans-serif'
       ctx.fillStyle = cssColor(fx.palette.secondary, labelAlpha * 0.9)
-      ctx.fillText(st.label.sub, cx, labelY + labelSize * 0.72)
+      ctx.fillText(st.label.sub, labelX, labelY + labelSize * 0.72)
     }
     if (st.label.letterSpacing) canvas2d.letterSpacing = '0px'
     ctx.restore()
@@ -481,6 +527,7 @@ export class IlluminatiScene extends TriangleEyeScene {
       splitStrength: 0.35,
       glitchSlices: false,
       shades: false,
+      texture: true,
       particles: 'dust',
       sparkleCount: 6,
       sparkleNeon: false,
@@ -489,12 +536,13 @@ export class IlluminatiScene extends TriangleEyeScene {
       ringSpeed: 0.7,
       glyphNeon: false,
       label: {
-        text: 'ILLUMINATI',
-        weight: '600',
-        family: 'Georgia, serif',
-        sizeFactor: 0.85,
+        text: 'Everyone is illuminati!',
+        weight: '700',
+        family: 'monospace',
+        sizeFactor: 0.72,
         rgbCopies: false,
-        letterSpacing: '0.35em'
+        position: 'top-left',
+        color: 'white'
       }
     })
   }
