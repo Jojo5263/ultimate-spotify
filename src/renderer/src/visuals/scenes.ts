@@ -89,7 +89,7 @@ export const SCENE_DISPLAY_NAMES: Record<string, string> = {
   'fractal:waves': 'Fraktal · Wellen',
   figures: 'Figuren',
   mix: 'Mix',
-  illuminati: 'Illuminati · Das Auge',
+  illuminati: 'Illuminati · Synthwave',
   mlg: 'MLG · Illuminati'
 }
 
