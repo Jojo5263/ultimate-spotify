@@ -578,6 +578,9 @@ export type FrameMeta = {
   sampleRate?: number
   peak?: number
   clipped?: boolean
+  /** Dedizierte Percussion-Hüllkurven 0..1 aus dem Main-Prozess. */
+  snare?: number
+  hat?: number
 }
 
 export type DebugFilter = 'all' | 'kick' | 'sustain' | 'beat-grid'
@@ -589,8 +592,25 @@ export type DebugFilter = 'all' | 'kick' | 'sustain' | 'beat-grid'
  */
 export const ONSET_CONFIG = {
   kick: { refractoryMs: 240, fastTempoFraction: 0.55, fluxFloor: 0.11, levelFloor: 0.14 },
-  snare: { refractoryMs: 200, fluxFloor: 0.15, levelFloor: 0.14 },
-  hat: { refractoryMs: 75, fluxFloor: 0.1, levelFloor: 0.12 },
+  snare: {
+    refractoryMs: 200,
+    /** Fallback über die logarithmisch komprimierten Bandmittel. */
+    fluxFloor: 0.15,
+    levelFloor: 0.14,
+    /** Dedizierte lineare Percussion-Hüllkurve aus dem Main-Prozess. */
+    envelopeFluxFloor: 0.045,
+    envelopeLevelFloor: 0.12,
+    /** Mindest-Sprung relativ zum gleitenden Pegelmittel (gegen Rausch-Flusen). */
+    envelopeRelativeFloor: 0.12
+  },
+  hat: {
+    refractoryMs: 75,
+    fluxFloor: 0.1,
+    levelFloor: 0.12,
+    envelopeFluxFloor: 0.04,
+    envelopeLevelFloor: 0.12,
+    envelopeRelativeFloor: 0.12
+  },
   subGridConfidence: 0.7,
   snareAccentCooldownMs: 1200,
   snareAccentMaxMs: 300,
@@ -616,6 +636,13 @@ function median(values: number[]): number {
   if (values.length === 0) return 0
   const sorted = [...values].sort((a, b) => a - b)
   return sorted[Math.floor(sorted.length / 2)]
+}
+
+function mean(values: number[]): number {
+  if (values.length === 0) return 0
+  let sum = 0
+  for (let i = 0; i < values.length; i += 1) sum += values[i]
+  return sum / values.length
 }
 
 /**
@@ -727,6 +754,10 @@ export class AudioReactiveEngine {
 
   private prevRaw: BandFeatures | null = null
   private prevKick: number | null = null
+  private prevSnareEnv: number | null = null
+  private prevHatEnv: number | null = null
+  private snareLevelWindow: number[] = []
+  private hatLevelWindow: number[] = []
   private kickFluxWindow: number[] = []
   private snareFluxWindow: number[] = []
   private hatFluxWindow: number[] = []
@@ -899,6 +930,10 @@ export class AudioReactiveEngine {
     // liveWeight bleibt erhalten: kein Ambient-Blip bei jedem Songwechsel.
     this.prevRaw = null
     this.prevKick = null
+    this.prevSnareEnv = null
+    this.prevHatEnv = null
+    this.snareLevelWindow = []
+    this.hatLevelWindow = []
     this.kickFluxWindow = []
     this.snareFluxWindow = []
     this.hatFluxWindow = []
@@ -1022,12 +1057,42 @@ export class AudioReactiveEngine {
     )
 
     const broadbandNoise = sustain
-      ? [sustain.bass, sustain.lead, sustain.pad].every((r) => r.flatness > 0.82 && r.crest < 2.6)
+      ? (() => {
+          const regions = [sustain.bass, sustain.lead, sustain.pad]
+          const minFlatness = Math.min(...regions.map((r) => r.flatness))
+          const avgCrest = mean(regions.map((r) => r.crest))
+          // Stationäres Breitbandrauschen: alle Regionen flach, niedriger Crest.
+          return minFlatness > 0.75 && avgCrest < 2.9
+        })()
       : featuresLookBroadbandNoise(features)
     this.lastExplicitNoise = broadbandNoise
     const tFactor = this.thresholdFactor()
     // Signierter Offset: positiv = später (Ringpuffer), negativ = früher.
     const delay = this.offsetMs
+
+    // Dedizierte Percussion-Hüllkurven (lineare FFT-Magnituden) aus dem
+    // Main-Prozess: sie liefern echte Transienten statt der verdünnten
+    // logarithmischen Bandmittel. Ohne sie greift der Band-Flux-Fallback.
+    const snareEnvRaw = meta?.snare
+    const snareEnv =
+      typeof snareEnvRaw === 'number' && Number.isFinite(snareEnvRaw) ? clamp01(snareEnvRaw) : null
+    const hatEnvRaw = meta?.hat
+    const hatEnv =
+      typeof hatEnvRaw === 'number' && Number.isFinite(hatEnvRaw) ? clamp01(hatEnvRaw) : null
+    let snareEnvRise = 0
+    if (snareEnv !== null) {
+      if (this.prevSnareEnv !== null) snareEnvRise = Math.max(0, snareEnv - this.prevSnareEnv)
+      this.prevSnareEnv = snareEnv
+    } else {
+      this.prevSnareEnv = null
+    }
+    let hatEnvRise = 0
+    if (hatEnv !== null) {
+      if (this.prevHatEnv !== null) hatEnvRise = Math.max(0, hatEnv - this.prevHatEnv)
+      this.prevHatEnv = hatEnv
+    } else {
+      this.prevHatEnv = null
+    }
 
     if (this.prevRaw) {
       // --- KICK (40–110 Hz): Sub-/Bass-Flux + dedizierte Kick-Hüllkurve ---
@@ -1066,38 +1131,75 @@ export class AudioReactiveEngine {
         this.registerRawKick(nowMs, impact, delay)
       }
 
-      // --- SNARE / CLAP: positiver Mitten-Flux über lokalem Mittel ---
-      const snareRise = Math.max(0, features.mid - this.prevRaw.mid)
+      // --- SNARE / CLAP: positiver Flux über lokalem Mittel + Hard-Floor ---
+      const hasSnareEnv = snareEnv !== null
+      const snareSignal = hasSnareEnv ? (snareEnv as number) : features.mid
+      const snareRise = hasSnareEnv ? snareEnvRise : Math.max(0, features.mid - this.prevRaw.mid)
       this.snareFluxWindow.push(snareRise)
       if (this.snareFluxWindow.length > FLUX_WINDOW) this.snareFluxWindow.shift()
       const snareThreshold = this.adaptiveThreshold(this.snareFluxWindow, 1.15) * tFactor
+      const snareLevelFloor = hasSnareEnv
+        ? ONSET_CONFIG.snare.envelopeLevelFloor
+        : ONSET_CONFIG.snare.levelFloor
+      const snareFluxFloor = hasSnareEnv
+        ? ONSET_CONFIG.snare.envelopeFluxFloor
+        : ONSET_CONFIG.snare.fluxFloor
+      let snareRelativeOk = true
+      if (hasSnareEnv) {
+        this.snareLevelWindow.push(snareSignal)
+        if (this.snareLevelWindow.length > FLUX_WINDOW) this.snareLevelWindow.shift()
+        snareRelativeOk =
+          snareRise > mean(this.snareLevelWindow) * ONSET_CONFIG.snare.envelopeRelativeFloor
+      }
       if (
         !broadbandNoise &&
-        features.energy > 0.08 &&
-        features.mid > ONSET_CONFIG.snare.levelFloor &&
+        features.energy > (hasSnareEnv ? 0.04 : 0.08) &&
+        snareSignal > snareLevelFloor &&
         snareRise > snareThreshold &&
-        snareRise > ONSET_CONFIG.snare.fluxFloor &&
+        snareRise > snareFluxFloor &&
+        snareRelativeOk &&
         nowMs - this.lastSnareRawAt >= ONSET_CONFIG.snare.refractoryMs
       ) {
         this.lastSnareRawAt = nowMs
-        this.pendingSnares.push({ t: nowMs + delay, impact: clamp01(snareRise * 1.8) })
+        this.pendingSnares.push({
+          t: nowMs + delay,
+          impact: clamp01(snareRise * (hasSnareEnv ? 8 : 1.8))
+        })
       }
 
       // --- HI-HAT: nur echte Höhen-Transienten, kurze Refractory ---
-      const hatRise = Math.max(0, features.high - this.prevRaw.high)
+      const hasHatEnv = hatEnv !== null
+      const hatSignal = hasHatEnv ? (hatEnv as number) : features.high
+      const hatRise = hasHatEnv ? hatEnvRise : Math.max(0, features.high - this.prevRaw.high)
       this.hatFluxWindow.push(hatRise)
       if (this.hatFluxWindow.length > FLUX_WINDOW) this.hatFluxWindow.shift()
       const hatThreshold = this.adaptiveThreshold(this.hatFluxWindow, 1.15) * tFactor
+      const hatLevelFloor = hasHatEnv
+        ? ONSET_CONFIG.hat.envelopeLevelFloor
+        : ONSET_CONFIG.hat.levelFloor
+      const hatFluxFloor = hasHatEnv
+        ? ONSET_CONFIG.hat.envelopeFluxFloor
+        : ONSET_CONFIG.hat.fluxFloor
+      let hatRelativeOk = true
+      if (hasHatEnv) {
+        this.hatLevelWindow.push(hatSignal)
+        if (this.hatLevelWindow.length > FLUX_WINDOW) this.hatLevelWindow.shift()
+        hatRelativeOk = hatRise > mean(this.hatLevelWindow) * ONSET_CONFIG.hat.envelopeRelativeFloor
+      }
       if (
         !broadbandNoise &&
-        features.energy > 0.05 &&
-        features.high > ONSET_CONFIG.hat.levelFloor &&
+        features.energy > (hasHatEnv ? 0.03 : 0.05) &&
+        hatSignal > hatLevelFloor &&
         hatRise > hatThreshold &&
-        hatRise > ONSET_CONFIG.hat.fluxFloor &&
+        hatRise > hatFluxFloor &&
+        hatRelativeOk &&
         nowMs - this.lastHatRawAt >= ONSET_CONFIG.hat.refractoryMs
       ) {
         this.lastHatRawAt = nowMs
-        this.pendingHats.push({ t: nowMs + delay, impact: clamp01(hatRise * 1.6) })
+        this.pendingHats.push({
+          t: nowMs + delay,
+          impact: clamp01(hatRise * (hasHatEnv ? 4 : 1.6))
+        })
       }
     } else if (kickLevel !== undefined && Number.isFinite(kickLevel)) {
       this.prevKick = clamp01(kickLevel)

@@ -11,6 +11,7 @@ import {
   binForHz,
   computeBandsAndKick,
   computePeak,
+  computePercussionLevels,
   computeRms,
   computeSustainFeatures
 } from '../src/main/visualizer.ts'
@@ -511,6 +512,175 @@ describe('Visuals Sync Overhaul – Sample-Rate, Physik, Offset, Debug', () => {
     assert.ok(boosted.last.bpm !== null && Math.abs(boosted.last.bpm - 120) < 8, `BPM unplausibel: ${boosted.last.bpm}`)
     assert.ok(boosted.last.bpmConfidence >= 0.7, `Confidence zu niedrig: ${boosted.last.bpmConfidence}`)
     assert.equal(boosted.last.source, 'live')
+  })
+
+  test('computePercussionLevels trennt Snare- und Hat-Frequenzbereiche bei 44,1/48 kHz', () => {
+    const tone = (freq, sampleRate) => {
+      const samples = new Float32Array(2048)
+      for (let i = 0; i < samples.length; i += 1) {
+        samples[i] = 0.12 * Math.sin((2 * Math.PI * freq * i) / sampleRate)
+      }
+      return samples
+    }
+    const byRate = {}
+    for (const sr of [44100, 48000]) {
+      const snareTone = computePercussionLevels(tone(2000, sr), sr)
+      const hatTone = computePercussionLevels(tone(8500, sr), sr)
+      assert.ok(snareTone.snare > 0.12, `${sr} Hz: Snare-Ton zu schwach (${snareTone.snare})`)
+      assert.ok(snareTone.hat < 0.08, `${sr} Hz: Snare-Ton leckt in Hat (${snareTone.hat})`)
+      assert.ok(hatTone.hat > 0.12, `${sr} Hz: Hat-Ton zu schwach (${hatTone.hat})`)
+      assert.ok(hatTone.snare < 0.08, `${sr} Hz: Hat-Ton leckt in Snare (${hatTone.snare})`)
+      byRate[sr] = { snare: snareTone.snare, hat: hatTone.hat }
+    }
+    assert.ok(Math.abs(byRate[44100].snare - byRate[48000].snare) < 0.1, 'Snare-Level sample-rate-abhängig')
+    assert.ok(Math.abs(byRate[44100].hat - byRate[48000].hat) < 0.1, 'Hat-Level sample-rate-abhängig')
+  })
+
+  test('Auto-Gain + Main-Features: Snare und Hat werden im leisen 120-BPM-Mix erkannt', () => {
+    const sr = 22050
+    const fft = 2048
+    const hop = 512
+    const hopMs = (hop / sr) * 1000
+    const beat = 0.5
+    const total = sr * 8
+    let state = 1234567
+    const rnd = () => {
+      state = (state * 1664525 + 1013904223) >>> 0
+      return (state / 4294967296) * 2 - 1
+    }
+    const pcm = new Float32Array(total)
+    let expectedSnares = 0
+    let expectedHats = 0
+    const add = (type, startSec, amp) => {
+      const start = Math.floor(startSec * sr)
+      if (start < 0 || start >= total) return
+      if (type === 'kick') {
+        for (let i = 0; i < Math.floor(sr * 0.25) && start + i < total; i += 1) {
+          const t = i / sr
+          pcm[start + i] += amp * Math.exp(-t * 18) * Math.sin((2 * Math.PI * 58 * i) / sr)
+        }
+      } else if (type === 'snare') {
+        expectedSnares += 1
+        let prev = 0
+        for (let i = 0; i < Math.floor(sr * 0.18) && start + i < total; i += 1) {
+          const t = i / sr
+          const n = rnd()
+          const hp = n - prev * 0.7
+          prev = n
+          pcm[start + i] +=
+            amp *
+            Math.exp(-t * 28) *
+            (0.55 * n + 0.35 * hp + 0.25 * Math.sin((2 * Math.PI * 190 * i) / sr))
+        }
+      } else {
+        expectedHats += 1
+        let p1 = 0
+        let p2 = 0
+        for (let i = 0; i < Math.floor(sr * 0.07) && start + i < total; i += 1) {
+          const t = i / sr
+          const n = rnd()
+          const hp = n - 2 * p1 + p2
+          p2 = p1
+          p1 = n
+          pcm[start + i] += amp * Math.exp(-t * 75) * hp * 0.8
+        }
+      }
+    }
+    for (let bar = 0; bar < 16; bar += 1) {
+      const t = bar * beat
+      add('kick', t, bar % 2 === 0 ? 0.32 : 0.28)
+      if (bar % 2 === 1) add('snare', t, 0.22)
+      add('hat', t, 0.12)
+      add('hat', t + beat / 2, 0.08)
+    }
+    // Leiser Loopback-Pegel wie im echten Monitor (AGC muss greifen).
+    for (let i = 0; i < pcm.length; i += 1) pcm[i] *= 0.2
+
+    const agc = new InputAutoGain()
+    const engine = new AudioReactiveEngine()
+    let frames = 0
+    let prev = {}
+    let snares = 0
+    let hats = 0
+    for (let pos = 0; pos + fft <= pcm.length; pos += hop) {
+      const raw = pcm.subarray(pos, pos + fft)
+      const rawRms = computeRms(raw)
+      const rawPeak = computePeak(raw)
+      const gain = agc.update(rawRms, rawPeak, hopMs)
+      const win = new Float32Array(fft)
+      for (let i = 0; i < fft; i += 1) win[i] = raw[i] * gain
+      const { bands, kick } = computeBandsAndKick(win, 24, sr)
+      const percussion = computePercussionLevels(win, sr)
+      const rms = computeRms(win)
+      const peak = computePeak(win)
+      const sustain = computeSustainFeatures(win, sr)
+      const t = 1000 + frames * hopMs
+      engine.pushFrame(bands, rms, t, kick, sustain, {
+        sampleRate: sr,
+        peak,
+        clipped: rawPeak >= 0.98,
+        snare: percussion.snare,
+        hat: percussion.hat
+      })
+      const s = engine.update(t)
+      if (s.snare && !prev.snare) snares += 1
+      if (s.hat && !prev.hat) hats += 1
+      prev = s
+      frames += 1
+    }
+    assert.ok(snares >= expectedSnares - 1, `Snare fehlt: ${snares}/${expectedSnares}`)
+    assert.ok(snares <= expectedSnares, `Zu viele Snares: ${snares}/${expectedSnares}`)
+    assert.ok(hats >= expectedHats - 5, `Hats fehlen: ${hats}/${expectedHats}`)
+    assert.ok(hats <= expectedHats, `Zu viele Hats: ${hats}/${expectedHats}`)
+  })
+
+  test('Breitbandrauschen (PCM) löst keine Snare-/Hat-Fehltreffer aus', () => {
+    const sr = 22050
+    const fft = 2048
+    const hop = 512
+    const hopMs = (hop / sr) * 1000
+    for (const seed of [1, 123, 999]) {
+      let state = seed
+      const pcm = new Float32Array(sr * 4)
+      for (let i = 0; i < pcm.length; i += 1) {
+        state = (state * 1664525 + 1013904223) >>> 0
+        pcm[i] = ((state / 4294967296) * 2 - 1) * 0.1
+      }
+      const agc = new InputAutoGain()
+      const engine = new AudioReactiveEngine()
+      let frames = 0
+      let snares = 0
+      let hats = 0
+      let prev = {}
+      for (let pos = 0; pos + fft <= pcm.length; pos += hop) {
+        const raw = pcm.subarray(pos, pos + fft)
+        const rawRms = computeRms(raw)
+        const rawPeak = computePeak(raw)
+        const gain = agc.update(rawRms, rawPeak, hopMs)
+        const win = new Float32Array(fft)
+        for (let i = 0; i < fft; i += 1) win[i] = raw[i] * gain
+        const { bands, kick } = computeBandsAndKick(win, 24, sr)
+        const percussion = computePercussionLevels(win, sr)
+        const rms = computeRms(win)
+        const peak = computePeak(win)
+        const sustain = computeSustainFeatures(win, sr)
+        const t = 1000 + frames * hopMs
+        engine.pushFrame(bands, rms, t, kick, sustain, {
+          sampleRate: sr,
+          peak,
+          clipped: rawPeak >= 0.98,
+          snare: percussion.snare,
+          hat: percussion.hat
+        })
+        const s = engine.update(t)
+        if (s.snare && !prev.snare) snares += 1
+        if (s.hat && !prev.hat) hats += 1
+        prev = s
+        frames += 1
+      }
+      assert.equal(snares, 0, `Seed ${seed}: unerwartete Snare bei Rauschen`)
+      assert.equal(hats, 0, `Seed ${seed}: unerwartete Hat bei Rauschen`)
+    }
   })
 
   test('frameCapturePerfTime rechnet Aufnahme-Wallclock auf die Renderer-Zeitachse um', () => {

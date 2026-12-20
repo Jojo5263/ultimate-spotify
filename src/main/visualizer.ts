@@ -296,6 +296,52 @@ export function computeSustainFeatures(
   }
 }
 
+export const PERCUSSION_REGIONS = {
+  /** Snare/Clap: 1–3 kHz RMS-Magnitude (Hats liegen fast nur darüber). */
+  snare: { fromHz: 1000, toHz: 3000, scale: 140 },
+  /** Hi-Hat/Cymbal: 6,5–11 kHz RMS-Magnitude. */
+  hat: { fromHz: 6500, toHz: 11000, scale: 150 }
+} as const
+
+/**
+ * Dedizierte Percussion-Hüllkurven (Snare/Clap & Hat) aus demselben
+ * Analysefenster wie Bänder/Kick. Lineare Pegel statt log-komprimierter
+ * Bandmittel, damit positive Spectral-Flux-Onsets im Renderer echte
+ * Transienten sehen statt an der Bandkompression zu ersticken.
+ */
+export function computePercussionLevels(
+  samples: Float32Array,
+  sampleRate = DEFAULT_SAMPLE_RATE
+): { snare: number; hat: number } {
+  const framed = new Float32Array(FFT_SIZE)
+  const limit = Math.min(samples.length, FFT_SIZE)
+  for (let i = 0; i < limit; i += 1) framed[i] = samples[i] * WINDOW[i]
+  const magnitudes = fftMagnitudes(framed)
+  const nyquist = sampleRate / 2
+
+  const regionRms = (cfg: { fromHz: number; toHz: number; scale: number }): number => {
+    const toHz = Math.min(cfg.toHz, nyquist)
+    if (!(toHz > cfg.fromHz)) return 0
+    const from = Math.max(1, Math.min(magnitudes.length - 1, binForHz(cfg.fromHz, FFT_SIZE, sampleRate)))
+    const to = Math.min(
+      magnitudes.length,
+      Math.max(from + 1, binForHz(toHz, FFT_SIZE, sampleRate))
+    )
+    let sumSq = 0
+    for (let i = from; i < to; i += 1) {
+      const m = magnitudes[i] ?? 0
+      sumSq += m * m
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, to - from))
+    return Math.max(0, Math.min(1, rms * cfg.scale))
+  }
+
+  return {
+    snare: regionRms(PERCUSSION_REGIONS.snare),
+    hat: regionRms(PERCUSSION_REGIONS.hat)
+  }
+}
+
 /**
  * RMS-Pegel (0..~1) aus PCM-Samples. Pure Funktion (testbar).
  * Dient der Karaoke-Sync-Engine als Gesamtenergie neben den 24 Bändern.
@@ -324,6 +370,9 @@ export type VisualizerFrameData = {
   clipped: boolean
   sampleRate: number
   kick: number
+  /** Dedizierte Percussion-Hüllkurven (Snare/Clap, Hi-Hat) 0..1. */
+  snare: number
+  hat: number
   sustain: SustainFrameData
   seq: number
   /** Wall-Clock (Date.now) des Fensterzentrums im PCM-Strom. */
@@ -411,8 +460,10 @@ export class VisualizerService {
         for (let i = 0; i < FFT_SIZE; i += 1) {
           samples[i] = slice.readFloatLE(i * 4)
         }
-        const rawFrameSamples = samples.subarray(0, HOP_SIZE)
-        const rawRms = computeRms(rawFrameSamples)
+        // RMS über dasselbe Analysefenster wie Bänder/FFT (nicht nur die
+        // ersten 512 Samples): sonst hinkt die Energie-Schwelle dem
+        // Onset um bis zu ~46 ms hinterher und blockt Kick/Snare/Hat.
+        const rawRms = computeRms(samples)
         const rawPeak = computePeak(samples)
         const gain = this.autoGain.update(
           rawRms,
@@ -422,8 +473,8 @@ export class VisualizerService {
         if (gain !== 1) {
           for (let i = 0; i < FFT_SIZE; i += 1) samples[i] *= gain
         }
-        const frameSamples = samples.subarray(0, HOP_SIZE)
         const { bands, kick } = computeBandsAndKick(samples, BAND_COUNT, DEFAULT_SAMPLE_RATE)
+        const percussion = computePercussionLevels(samples, DEFAULT_SAMPLE_RATE)
         const sustain = computeSustainFeatures(samples, DEFAULT_SAMPLE_RATE)
         const peak = computePeak(samples)
         // Aufnahmezeit des Fensterzentrums: Alles, was nach dem Zentrum
@@ -433,11 +484,13 @@ export class VisualizerService {
         this.frameSeq += 1
         this.latestFrame = {
           bands,
-          rms: computeRms(frameSamples),
+          rms: computeRms(samples),
           peak,
           clipped: rawPeak >= 0.98,
           sampleRate: DEFAULT_SAMPLE_RATE,
           kick,
+          snare: percussion.snare,
+          hat: percussion.hat,
           sustain,
           seq: this.frameSeq,
           captureTsMs: Date.now() - ageMs,
@@ -477,6 +530,8 @@ export class VisualizerService {
       clipped: false,
       sampleRate: DEFAULT_SAMPLE_RATE,
       kick: 0,
+      snare: 0,
+      hat: 0,
       sustain: {
         bass: { energy: 0, flatness: 1, crest: 0, peakFreq: 0 },
         lead: { energy: 0, flatness: 1, crest: 0, peakFreq: 0 },

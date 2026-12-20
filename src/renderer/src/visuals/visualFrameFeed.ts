@@ -11,6 +11,8 @@ export type VisualFramePacket = {
   bands: number[]
   rms: number
   kick?: number
+  snare?: number
+  hat?: number
   sustain?: SustainFrameData
   peak?: number
   clipped?: boolean
@@ -47,6 +49,8 @@ function ensureAttached(): void {
         bands: f.bands,
         rms: f.rms,
         kick: f.kick,
+        snare: f.snare,
+        hat: f.hat,
         sustain: f.sustain,
         peak: f.peak,
         clipped: f.clipped,

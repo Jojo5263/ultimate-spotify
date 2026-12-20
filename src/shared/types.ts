@@ -127,6 +127,9 @@ export type VisualizerFrame = {
   sampleRate?: number
   /** Dedizierte Sub-Bass-Kick-Hüllkurve 0..1 (für präzise Onsets). */
   kick?: number
+  /** Dedizierte Percussion-Hüllkurven 0..1 (Snare/Clap, Hi-Hat). */
+  snare?: number
+  hat?: number
   /** Sustain-/Tonalitäts-Features (haltende Töne, Vibrato, Pitch). */
   sustain?: SustainFrameData
   /** Laufende Frame-Nummer aus dem Main-Prozess. */

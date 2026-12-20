@@ -293,7 +293,9 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         engine.pushFrame(incoming.bands, incoming.rms, pushAt, incoming.kick, incoming.sustain, {
           sampleRate: incoming.sampleRate,
           peak: incoming.peak,
-          clipped: incoming.clipped
+          clipped: incoming.clipped,
+          snare: incoming.snare,
+          hat: incoming.hat
         })
       }
       const audio: FrameAudioState = engine.update(nowMs)
