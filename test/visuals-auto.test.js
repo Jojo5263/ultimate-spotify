@@ -152,14 +152,22 @@ describe('Illuminati- und MLG-Szene (separat)', () => {
     assert.equal(scene.shades, 0)
   })
 
-  test('MLG: eigene Szene, Sonnenbrille fährt beim Drop herunter', () => {
+  test('MLG: komplett eigene Szene (Montage-Look), Drop-Slam reagiert', () => {
     const scene = new MlgScene()
     assert.equal(scene.id, 'mlg')
     assert.equal(scene.category, 'mlg')
-    assert.ok(!scene.style.synthwave)
     const calls = fakeSceneRender(scene)
     assert.ok(calls > 40, `Render-Aufrufe zu wenige: ${calls}`)
-    assert.ok(scene.shades > 0.5, `Sonnenbrille nicht aktiv: ${scene.shades}`)
+    assert.ok(scene.dropSlam > 0.5, `Drop-Slam nicht aktiv: ${scene.dropSlam}`)
+  })
+
+  test('MLG: Spiegel-Chaos nur ohne Gentle/Reduced-Motion', () => {
+    const scene = new MlgScene()
+    const gentleFx = { ...fakeFx, gentle: true }
+    for (let i = 0; i < 40; i += 1) {
+      scene.update(0.1, fakeAudio, gentleFx)
+      assert.equal(scene.chaosFlip, false)
+    }
   })
 })
 

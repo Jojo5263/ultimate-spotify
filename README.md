@@ -410,7 +410,7 @@ Weitere Eigenschaften:
   Empfindlichkeit, Punch, Band-Gains (Bass/Mitten/Höhen), Beam/Jump/Hold-
   Stärke, Reaktionen pro Beat (0,25–4), festes BPM (80–160) und
   „Ruhige Bewegung“ (wie `prefers-reduced-motion`, Standard: System) —
-  plus Ein-Klick-„Empfohlenes Beat-Preset“ zum Wiederherstellen bewährter Werte. Illuminati (Synthwave-Szene: die grüne Meme-Pyramide als Hauptobjekt vor gestreifter Sonne, Neon-Gitterboden und Sternenhimmel) und MLG (Neon-Glitch mit RGB-Split, Blasen und Sonnenbrille beim Drop) laufen als eigene Einzelscreens und sind auch Teil der Auto-Rotation; im Auto-Modus lässt sich per F1 → „Auto-Szenen“ jede Szene einzeln ein- und ausschalten (mindestens eine bleibt aktiv).
+  plus Ein-Klick-„Empfohlenes Beat-Preset“ zum Wiederherstellen bewährter Werte. Illuminati (Synthwave-Szene: die grüne Meme-Pyramide als Hauptobjekt vor gestreifter Sonne, Neon-Gitterboden und Sternenhimmel) und MLG (Montage-Chaos nach Video-Vorbild: Final-Killcam-Welt mit Scope, Thermal-Frosch, Cutout-Figuren, Blasen und Spiegel-Schnitten) laufen als eigene Einzelscreens und sind auch Teil der Auto-Rotation; im Auto-Modus lässt sich per F1 → „Auto-Szenen“ jede Szene einzeln ein- und ausschalten (mindestens eine bleibt aktiv).
 - **Qualität:** Render-Auflösung `auto` senkt bei niedrigen FPS
   automatisch ab; der Bildschirm bleibt per `powerSaveBlocker` wach.
 

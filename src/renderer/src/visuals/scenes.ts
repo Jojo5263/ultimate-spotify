@@ -90,7 +90,7 @@ export const SCENE_DISPLAY_NAMES: Record<string, string> = {
   figures: 'Figuren',
   mix: 'Mix',
   illuminati: 'Illuminati · Synthwave',
-  mlg: 'MLG · Illuminati'
+  mlg: 'MLG · Trickshot'
 }
 
 export function sceneDisplayName(key: string): string {
