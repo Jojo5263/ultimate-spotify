@@ -127,6 +127,50 @@ export function terrainScrollSpeed(
   )
 }
 
+/**
+ * Detailstufe des Terrain-Drahtgitters nach interner Render-Skalierung:
+ * niedrige Qualität → jede zweite Spalte und jede zweite Ferne-Zeile
+ * (halbiert die Stroke-Arbeit, ohne die Silhouette zu verlieren).
+ * Pure Funktion (testbar).
+ */
+export function terrainDetail(scale: number): { colStep: number; rowSkip: number } {
+  const s = Number.isFinite(scale) ? Math.max(0.2, Math.min(1, scale)) : 1
+  if (s >= 0.8) return { colStep: 1, rowSkip: 0 }
+  if (s >= 0.6) return { colStep: 1, rowSkip: 1 }
+  return { colStep: 2, rowSkip: 1 }
+}
+
+/** Stabile Cache-Kennung einer Palette (2 Nachkommastellen reichen visuell). */
+export function paletteCacheKey(palette: { primary: Rgb; secondary: Rgb; accent: Rgb }): string {
+  const q = (v: number): number => Math.round((Number.isFinite(v) ? v : 0) * 100)
+  return [palette.primary, palette.secondary, palette.accent]
+    .map((rgb) => rgb.map(q).join(','))
+    .join('|')
+}
+
+/**
+ * Erste Szene aus `order`, die im Pool liegt, nicht aktiv ist und einer
+ * anderen Stil-Kategorie angehört; sonst die erste andere Pool-Szene.
+ * Wird von den ruhigen/energischen Regie-Präferenzen genutzt, damit auch
+ * diese Pfade den Kategorien-Kontrast respektieren. Pure Funktion.
+ */
+export function pickContrasting(
+  order: readonly string[],
+  active: string,
+  pool: readonly string[],
+  categories: Record<string, string>
+): string | null {
+  const inPool = new Set(pool)
+  const activeCat = categories[active]
+  let fallback: string | null = null
+  for (const cand of order) {
+    if (cand === active || !inPool.has(cand)) continue
+    if (fallback === null) fallback = cand
+    if (activeCat === undefined || categories[cand] !== activeCat) return cand
+  }
+  return fallback
+}
+
 /* ---------------- Gray-Scott (Reaktion-Diffusion) ---------------- */
 
 export type GrayScottParams = { F: number; k: number }

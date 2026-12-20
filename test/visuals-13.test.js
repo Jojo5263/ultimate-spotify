@@ -8,9 +8,12 @@ import {
   ensureGrayScottVariance,
   extractTypoWord,
   grayScottVariance,
+  paletteCacheKey,
+  pickContrasting,
   seedGrayScott,
   spectrumCentroid,
   stepGrayScott,
+  terrainDetail,
   terrainRow,
   terrainScrollSpeed,
   waveDirectionForBar,
@@ -151,6 +154,46 @@ describe('FFT-Terrain Scroll-Geschwindigkeit', () => {
     assert.ok(terrainScrollSpeed(120, 0.5, true, false, 1) < base, 'QUIET bremst')
     assert.ok(terrainScrollSpeed(120, 0.5, false, true, 1) < base, 'Reduced Motion bremst')
     assert.ok(terrainScrollSpeed(null, 0.5, false, false, 1) > 0, 'Fallback-BPM 120')
+  })
+})
+
+describe('Qualitäts-Detailstufen + Regie-Kontrast', () => {
+  test('Terrain-Gitter wird bei niedriger Qualität gröber, bei hoher fein', () => {
+    assert.deepEqual(terrainDetail(1), { colStep: 1, rowSkip: 0 })
+    assert.deepEqual(terrainDetail(0.8), { colStep: 1, rowSkip: 0 })
+    assert.deepEqual(terrainDetail(0.7), { colStep: 1, rowSkip: 1 })
+    assert.deepEqual(terrainDetail(0.4), { colStep: 2, rowSkip: 1 })
+    assert.deepEqual(terrainDetail(Number.NaN), { colStep: 1, rowSkip: 0 })
+  })
+
+  test('Palette-Cache-Schlüssel ändert sich nur bei sichtbarer Farbänderung', () => {
+    const p = { primary: [0.1, 0.2, 0.3], secondary: [0.4, 0.5, 0.6], accent: [0.7, 0.8, 0.9] }
+    const same = { primary: [0.1004, 0.2, 0.3], secondary: [0.4, 0.5, 0.6], accent: [0.7, 0.8, 0.9] }
+    const other = { ...p, accent: [0.71, 0.8, 0.9] }
+    assert.equal(paletteCacheKey(p), paletteCacheKey(same))
+    assert.notEqual(paletteCacheKey(p), paletteCacheKey(other))
+  })
+
+  test('pickContrasting meidet gleiche Kategorie, fällt aber auf andere Szene zurück', () => {
+    const cats = { a: 'fractal', b: 'fractal', c: 'organic', d: 'analog' }
+    assert.equal(pickContrasting(['a', 'c', 'd'], 'b', ['a', 'b', 'c', 'd'], cats), 'c')
+    assert.equal(pickContrasting(['a', 'c'], 'b', ['a', 'b'], cats), 'a')
+    assert.equal(pickContrasting(['a'], 'b', ['b'], cats), null)
+  })
+
+  test('ruhiger Auto-Wechsel (Calm) respektiert Kategorien-Kontrast', () => {
+    const pool = ['fractal:julia', 'fractal:waves', 'rorschach-ink']
+    const director = new AutoDirector({ minDwellSec: 0, crossfadeMs: 100 }, pool)
+    let key = ''
+    for (let i = 0; i < 200; i += 1) {
+      director.reset('calm-song-' + i, 0)
+      if (director.current === 'fractal:waves') { key = 'calm-song-' + i; break }
+    }
+    assert.ok(key.length > 0, 'Startwert fractal:waves nicht gefunden')
+    director.update(100, 0.2, { phraseIndex: 0, barIndex: 0 })
+    const d = director.update(200, 0.2, { calm: 0.9, phraseIndex: 1, barIndex: 4 })
+    assert.equal(d.changedTo, 'rorschach-ink')
+    assert.notEqual(SCENE_CATEGORIES[d.changedTo], SCENE_CATEGORIES['fractal:waves'])
   })
 })
 

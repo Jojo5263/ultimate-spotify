@@ -3031,6 +3031,7 @@ kbd {
 .sp-visual-bg-host {
   position: absolute;
   inset: 0;
+  z-index: 0;
 }
 
 .sp-visual-bg-canvas {
@@ -3044,6 +3045,7 @@ kbd {
 .sp-visual-scrim {
   position: absolute;
   inset: 0;
+  z-index: 2;
   pointer-events: none;
   /* Fast deckende Alpha-Werte: die Element-Opacity (= Dim-Prozent aus den
      Einstellungen) skaliert daraus die effektive Abdunklung. */
@@ -3055,6 +3057,7 @@ kbd {
 .sp-visual-figures-canvas {
   position: absolute;
   inset: 0;
+  z-index: 3;
   display: block;
   width: 100%;
   height: 100%;
@@ -3063,6 +3066,7 @@ kbd {
 .sp-visual-animated-layer {
   position: absolute;
   inset: 0;
+  z-index: 4;
   overflow: hidden;
 }
 
@@ -3087,9 +3091,15 @@ kbd {
 .sp-visual-overlay-canvas {
   position: absolute;
   inset: 0;
+  /* Zusatz-Layer (Typo/Halftone) bleiben wie die Szene UNTER dem Scrim. */
+  z-index: 1;
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+
+.sp-visual-fallback-canvas {
+  z-index: 1;
 }
 
 .sp-scene-choice-row {

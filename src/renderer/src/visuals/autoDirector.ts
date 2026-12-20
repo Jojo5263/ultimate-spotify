@@ -1,3 +1,5 @@
+import { pickContrasting } from './viz13Logic.ts'
+
 /**
  * Auto-Regie: wechselt im Modus `auto` zwischen den Szenen-Presets.
  * Rein zeitbasiert (Fake-Clock-testbar): Songwechsel-Reset, Mindest-
@@ -227,17 +229,21 @@ export class AutoDirector {
 
   /** Energischste Szene aus dem Pool (Mix vor Figuren) – für Drop-Wechsel. */
   private pickEnergetic(): string | null {
-    for (const cand of ['mix', 'mlg', 'liquid-chrome-metaballs', 'fft-terrain-flyover', 'cover-tile-wave', 'figures', 'halftone-popart', 'fractal:kaleido']) {
-      if (cand !== this.active && this.pool.includes(cand)) return cand
-    }
-    return null
+    return pickContrasting(
+      ['mix', 'mlg', 'liquid-chrome-metaballs', 'fft-terrain-flyover', 'cover-tile-wave', 'figures', 'halftone-popart', 'fractal:kaleido'],
+      this.active,
+      this.pool,
+      SCENE_CATEGORIES
+    )
   }
 
   private pickCalm(): string | null {
-    for (const cand of ['fractal:julia', 'illuminati', 'rorschach-ink', 'gravitational-lens', 'droste-cover-zoom', 'typo-echo', 'fractal:waves', 'mix']) {
-      if (cand !== this.active && this.pool.includes(cand)) return cand
-    }
-    return null
+    return pickContrasting(
+      ['fractal:julia', 'illuminati', 'rorschach-ink', 'gravitational-lens', 'droste-cover-zoom', 'typo-echo', 'fractal:waves', 'mix'],
+      this.active,
+      this.pool,
+      SCENE_CATEGORIES
+    )
   }
 
   update(nowMs: number, energy: number, options: DirectorUpdateOptions = {}): DirectorDecision {

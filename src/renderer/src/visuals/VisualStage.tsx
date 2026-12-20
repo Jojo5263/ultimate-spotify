@@ -101,6 +101,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
   const coverCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const coverStatusRef = useRef<'COVER_CORS_OK' | 'PROCEDURAL_FALLBACK'>('PROCEDURAL_FALLBACK')
   const lastCoverKeyRef = useRef<string>('')
+  const coverLoadTokenRef = useRef(0)
   const typoOverlayStateRef = useRef<{ word: string; fade: number }>({ word: '', fade: 0 })
   const scrimRefs = useRef<Array<HTMLDivElement | null>>([])
   const debugFilterRef = useRef<DebugFilter>('all')
@@ -110,6 +111,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
   const debugBpmRef = useRef<HTMLSpanElement>(null)
   const debugStateRef = useRef<HTMLSpanElement>(null)
   const debugOffsetRef = useRef<HTMLSpanElement>(null)
+  const debugFpsRef = useRef<HTMLSpanElement>(null)
   const debugLedsRef = useRef<Record<string, HTMLSpanElement | null>>({})
   const debugFilterBtnsRef = useRef<Record<string, HTMLButtonElement | null>>({})
 
@@ -169,6 +171,8 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
   const loadCoverIntoCanvas = (url: string | undefined, seedKey: string): void => {
     const canvas = ensureCoverCanvas()
     if (!canvas) return
+    // Laufende Nummer: ein spät eintreffendes altes Bild darf den neuen Song nicht überschreiben.
+    const token = ++coverLoadTokenRef.current
     const pal = paletteFromHslStrings(liveRef.current.palette)
     if (!url) {
       drawProceduralCover(canvas, pal, seedKey)
@@ -177,6 +181,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     const img = new Image()
     img.crossOrigin = 'anonymous'
     img.onload = () => {
+      if (token !== coverLoadTokenRef.current) return
       try {
         const ctx = canvas.getContext('2d')
         if (!ctx) throw new Error('kein 2d-ctx')
@@ -188,10 +193,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         coverStatusRef.current = 'COVER_CORS_OK'
         canvas.dataset.version = seedKey + '|COVER_CORS_OK'
       } catch {
-        drawProceduralCover(canvas, pal, seedKey)
+        if (token === coverLoadTokenRef.current) drawProceduralCover(canvas, pal, seedKey)
       }
     }
-    img.onerror = () => drawProceduralCover(canvas, pal, seedKey)
+    img.onerror = () => {
+      if (token === coverLoadTokenRef.current) drawProceduralCover(canvas, pal, seedKey)
+    }
     img.src = url
   }
 
@@ -304,6 +311,13 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
     let raf = 0
     let lastTs: number | null = null
+    // Leistungsmessung (Debug-Overlay + Konsole bei aktivem Sync-Debug).
+    let perfFrames = 0
+    let perfTotalMs = 0
+    let perfWorstMs = 0
+    let perfLogAt = 0
+    let perfShownAt = 0
+    let perfEmaMs = 16.7
 
     const tick = (nowMs: number): void => {
       raf = window.requestAnimationFrame(tick)
@@ -313,9 +327,14 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         return
       }
       if (lastTs === null) lastTs = nowMs
-      const dtMs = Math.max(0, Math.min(50, nowMs - lastTs))
+      const rawDtMs = Math.max(0.001, nowMs - lastTs)
+      const dtMs = Math.max(0, Math.min(50, rawDtMs))
       lastTs = nowMs
       const dt = Math.max(0.001, dtMs / 1000)
+      perfFrames += 1
+      perfTotalMs += rawDtMs
+      if (rawDtMs > perfWorstMs) perfWorstMs = rawDtMs
+      perfEmaMs = perfEmaMs * 0.9 + rawDtMs * 0.1
 
       const live = liveRef.current
       const st = live.settings
@@ -422,6 +441,31 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
           `${audio.songState.toUpperCase()} · Takt ${audio.barIndex + 1} · Phrase ${Math.round(audio.phraseProgress * 100)}% · ${coverStatusRef.current}`
         )
         debugText(debugOffsetRef.current, `${offsetNow > 0 ? '+' : ''}${offsetNow} ms`)
+        if (nowMs - perfShownAt >= 500) {
+          perfShownAt = nowMs
+          debugText(
+            debugFpsRef.current,
+            `${(1000 / Math.max(1, perfEmaMs)).toFixed(0)} FPS · ${perfEmaMs.toFixed(1)} ms · Q ${quality.multiplier.toFixed(2)}×`
+          )
+        }
+        if (perfLogAt === 0) perfLogAt = nowMs
+        if (nowMs - perfLogAt >= 2000) {
+          const elapsed = Math.max(1, nowMs - perfLogAt)
+          const fps = (perfFrames * 1000) / elapsed
+          const avgMs = perfTotalMs / Math.max(1, perfFrames)
+          const shownKey = transition ? transition.toKey : sceneKeys[activeSlot]
+          const bgCanvas = bgHostRefs.current[activeSlot]?.querySelector('canvas') as HTMLCanvasElement | null
+          const sizeCv = bgCanvas ?? figuresCanvasRefs.current[activeSlot]
+          console.log(
+            `[visual-perf] scene=${shownKey ?? 'none'} fps=${fps.toFixed(1)} avgMs=${avgMs.toFixed(2)} worstMs=${perfWorstMs.toFixed(1)}` +
+              ` scale=${scale.toFixed(2)} size=${Math.round(cssW)}x${Math.round(cssH)}` +
+              ` canvas=${sizeCv?.width ?? 0}x${sizeCv?.height ?? 0} q=${quality.multiplier.toFixed(2)}`
+          )
+          perfFrames = 0
+          perfTotalMs = 0
+          perfWorstMs = 0
+          perfLogAt = nowMs
+        }
         const leds: Record<string, boolean> = {
           kick: audio.kick || audio.kickPulse > 0.12,
           snare: audio.snare || audio.snarePulse > 0.15 || audio.snareAccentPulse > 0.1,
@@ -566,8 +610,15 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
             hctx.setTransform(1, 0, 0, 1, 0, 0)
             hctx.clearRect(0, 0, htCanvasEl.width, htCanvasEl.height)
             if (st.visualHalftonePostEnabled) {
-              const bgCanvasEl = bgHostRefs.current[activeSlot]?.querySelector('canvas') as HTMLCanvasElement | null
-              const source = bgCanvasEl && bgCanvasEl.width > 0 ? bgCanvasEl : coverCanvasRef.current
+              const bgHost = bgHostRefs.current[activeSlot]
+              const fallbackEl = bgHost?.querySelector('.sp-visual-fallback-canvas') as HTMLCanvasElement | null
+              const bgCanvasEl = (fallbackEl ?? bgHost?.querySelector('canvas')) as HTMLCanvasElement | null
+              // Canvas-2D-Szenen (XY, Rutt-Etra, …) liegen auf dem Figures-Canvas,
+              // GL-/Fraktal-Szenen im bgHost – beide sollen den Post-Pass bekommen.
+              const source =
+                bgCanvasEl && bgCanvasEl.width > 0
+                  ? bgCanvasEl
+                  : figuresCanvasRefs.current[activeSlot] ?? coverCanvasRef.current
               if (source) {
                 hctx.scale(htCanvasEl.width / Math.max(1, cssW), htCanvasEl.height / Math.max(1, cssH))
                 drawHalftonePost(hctx, source, cssW, cssH, clampHalftoneStrength(st.visualHalftoneStrength), [
@@ -585,6 +636,10 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
     const onVisibility = (): void => {
       lastTs = null
+      perfFrames = 0
+      perfTotalMs = 0
+      perfWorstMs = 0
+      perfLogAt = 0
     }
     document.addEventListener('visibilitychange', onVisibility)
 
@@ -666,6 +721,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
           <span ref={debugBpmRef}>— BPM · Conf —</span>
           <span ref={debugStateRef}>—</span>
           <span ref={debugOffsetRef}>0 ms</span>
+          <span ref={debugFpsRef}>— FPS</span>
         </div>
         <div className="sp-sync-debug-lights" aria-label="Trigger-LEDs">
           {(

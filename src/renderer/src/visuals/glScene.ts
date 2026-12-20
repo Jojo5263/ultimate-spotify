@@ -44,6 +44,9 @@ export abstract class GlShaderScene implements VisualScene {
 
   private canvas: HTMLCanvasElement | null = null
   private ownCanvas = false
+  /** Separates 2D-Canvas für den Notfall-Fallback (WebGL-Kontext weg/fehlgeschlagen). */
+  private fallbackCanvas: HTMLCanvasElement | null = null
+  private fallbackCtx: CanvasRenderingContext2D | null = null
   private coverCanvas: HTMLCanvasElement | null = null
   private gl: Gl | null = null
   private program: WebGLProgram | null = null
@@ -71,7 +74,34 @@ export abstract class GlShaderScene implements VisualScene {
     this.lost = false
     this.compiled = false
     this.usable = false
+    // Alte GL-Handles sind nach Kontextverlust ungültig.
+    this.program = null
+    this.buffer = null
+    this.texture = null
     this.textureSource = null
+    this.textureVersion = ''
+    this.textureOk = false
+    this.uniforms.clear()
+  }
+
+  /** 2D-Fallback-Canvas (nie auf demselben Canvas wie WebGL – dort gibt es kein 2D). */
+  private ensureFallback(): CanvasRenderingContext2D | null {
+    if (this.fallbackCanvas && this.fallbackCtx) return this.fallbackCtx
+    if (typeof document === 'undefined') return null
+    const c = document.createElement('canvas')
+    c.className = 'sp-visual-bg-canvas sp-visual-fallback-canvas'
+    c.setAttribute('aria-hidden', 'true')
+    const parent = this.canvas?.parentElement ?? null
+    if (parent) parent.appendChild(c)
+    this.fallbackCanvas = c
+    this.fallbackCtx = c.getContext('2d')
+    return this.fallbackCtx
+  }
+
+  private dropFallback(): void {
+    if (this.fallbackCanvas && this.fallbackCanvas.parentElement) this.fallbackCanvas.remove()
+    this.fallbackCanvas = null
+    this.fallbackCtx = null
   }
 
   constructor(config: GlSceneConfig) {
@@ -251,9 +281,17 @@ export abstract class GlShaderScene implements VisualScene {
     const audio = this.lastAudio
     if (!canvas || !fx || !audio) return
     if (!this.ensureGL() || !this.gl || !this.program) {
-      this.drawFallback2d(canvas, fx)
+      const fctx = this.ensureFallback()
+      const fb = this.fallbackCanvas
+      if (!fctx || !fb) return
+      if (fb.width !== canvas.width || fb.height !== canvas.height) {
+        fb.width = Math.max(2, canvas.width)
+        fb.height = Math.max(2, canvas.height)
+      }
+      this.drawFallback2d(fctx, fb, fx)
       return
     }
+    if (this.fallbackCanvas) this.dropFallback()
     const gl = this.gl
     gl.viewport(0, 0, canvas.width, canvas.height)
     gl.useProgram(this.program)
@@ -308,28 +346,42 @@ export abstract class GlShaderScene implements VisualScene {
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }
 
-  /** 2D-Platzhalter, wenn WebGL nicht verfügbar ist (nie Fehler werfen). */
-  private drawFallback2d(canvas: HTMLCanvasElement, fx: SceneFx): void {
+  /** 2D-Fallback, wenn WebGL fehlt/Kontext verloren/Shader-Fehler (nie werfen). */
+  private drawFallback2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, fx: SceneFx): void {
     try {
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      const grad = ctx.createLinearGradient(0, 0, 0, canvas.height)
-      grad.addColorStop(0, '#0a0514')
-      grad.addColorStop(1, '#160a2e')
+      const w = canvas.width
+      const h = canvas.height
+      const t = fx.timeSec
+      const rgb = (c: [number, number, number], a: number, k = 1): string =>
+        'rgba(' + Math.round(c[0] * 255 * k) + ',' + Math.round(c[1] * 255 * k) + ',' + Math.round(c[2] * 255 * k) + ',' + a + ')'
+      const grad = ctx.createLinearGradient(0, 0, 0, h)
+      grad.addColorStop(0, rgb(fx.palette.primary, 1, 0.35))
+      grad.addColorStop(1, rgb(fx.palette.secondary, 1, 0.25))
       ctx.fillStyle = grad
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-      ctx.strokeStyle = 'rgba(255,255,255,0.16)'
-      ctx.lineWidth = 1.5
+      ctx.fillRect(0, 0, w, h)
+      const cx = w / 2
+      const cy = h * 0.52
+      const base = Math.min(w, h)
+      // Dezente animierte Ringe in der Cover-Palette statt nur Text.
+      ctx.lineWidth = Math.max(1, base * 0.002)
       for (let i = 1; i < 14; i += 1) {
+        const rr = ((i + ((t * 0.25) % 1)) / 14) * base * 0.46
+        ctx.strokeStyle = rgb(i % 2 === 0 ? fx.palette.accent : fx.palette.secondary, 0.22)
         ctx.beginPath()
-        ctx.arc(canvas.width / 2, canvas.height / 2, i * canvas.height * 0.045, 0, Math.PI * 2)
+        ctx.arc(cx, cy, rr, 0, Math.PI * 2)
         ctx.stroke()
       }
-      ctx.font = '700 ' + Math.max(12, canvas.height * 0.028) + 'px system-ui, sans-serif'
+      for (let i = 0; i < 6; i += 1) {
+        const a = t * 0.15 + i * 1.047
+        ctx.fillStyle = rgb(fx.palette.accent, 0.28)
+        ctx.beginPath()
+        ctx.arc(cx + Math.cos(a) * base * 0.2, cy + Math.sin(a) * base * 0.14, base * 0.035, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.font = '700 ' + Math.max(12, h * 0.026) + 'px system-ui, sans-serif'
       ctx.textAlign = 'center'
-      ctx.fillStyle = 'rgba(255,255,255,0.5)'
-      ctx.fillText(this.name, canvas.width / 2, canvas.height * 0.93)
-      void fx
+      ctx.fillStyle = 'rgba(255,255,255,0.45)'
+      ctx.fillText(this.name, cx, h * 0.94)
     } catch {
       // Fallback ist optional – nie crashen.
     }
@@ -368,6 +420,7 @@ export abstract class GlShaderScene implements VisualScene {
         // ignored
       }
     }
+    this.dropFallback()
     if (this.ownCanvas && canvas && canvas.parentElement) canvas.remove()
     this.ownCanvas = false
     this.canvas = null

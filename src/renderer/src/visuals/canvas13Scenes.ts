@@ -14,10 +14,12 @@ import {
   grayScottVariance,
   hash01,
   lerpGrayScott,
+  paletteCacheKey,
   seedGrayScott,
   seedGrayScottRing,
   spectrumCentroid,
   stepGrayScott,
+  terrainDetail,
   terrainRow,
   terrainScrollSpeed,
   waveDirectionForBar,
@@ -38,6 +40,7 @@ export abstract class CanvasSceneBase implements VisualScene {
   readonly category: VisualScene['category']
 
   protected canvas: HTMLCanvasElement | null = null
+  private ownCanvas = false
   protected coverCanvas: HTMLCanvasElement | null = null
   protected logicalW = 2
   protected logicalH = 2
@@ -47,7 +50,13 @@ export abstract class CanvasSceneBase implements VisualScene {
   protected time = 0
   protected lastAudio: AudioState | null = null
   protected lastFx: SceneFx | null = null
+  /** Volle Hintergrundszene (deckt jeden Pixel): kein Clear pro Frame nötig. */
+  protected clearEachFrame = true
+  private needsClear = true
+  private ctx2d: CanvasRenderingContext2D | null = null
   private internalSource: HTMLCanvasElement | null = null
+  private internalVersion = 0
+  private sourceCacheAt = -1
 
   protected constructor(id: string, name: string, category: VisualScene['category']) {
     this.id = id
@@ -56,8 +65,24 @@ export abstract class CanvasSceneBase implements VisualScene {
   }
 
   init(ctx: SceneContext): void {
-    this.canvas = ctx.figuresCanvas
+    this.ctx2d = null
+    this.needsClear = true
     this.coverCanvas = ctx.coverCanvas ?? null
+    // Eigenes Canvas im bgHost: liegt UNTER dem Kontrast-Scrim (das
+    // figuresCanvas ist für SpriteArena/Figuren oberhalb des Scrims).
+    // Zusätzlich kann keine vorherige 2D/GL-Nutzung des geteilten Canvas stören.
+    const host = ctx.bgHost
+    if (host && typeof document !== 'undefined' && typeof host.appendChild === 'function') {
+      const c = document.createElement('canvas')
+      c.className = 'sp-visual-bg-canvas'
+      c.setAttribute('aria-hidden', 'true')
+      host.appendChild(c)
+      this.canvas = c
+      this.ownCanvas = true
+    } else {
+      this.canvas = ctx.figuresCanvas
+      this.ownCanvas = false
+    }
   }
 
   resize(width: number, height: number, scale = 1): void {
@@ -68,6 +93,7 @@ export abstract class CanvasSceneBase implements VisualScene {
       this.canvas.width = Math.max(2, Math.round(width * this.scaleF * this.renderScaleFactor))
       this.canvas.height = Math.max(2, Math.round(height * this.scaleF * this.renderScaleFactor))
     }
+    this.needsClear = true
   }
 
   update(dt: number, audio: AudioState, fx: SceneFx): void {
@@ -82,14 +108,17 @@ export abstract class CanvasSceneBase implements VisualScene {
   render(): void {
     const canvas = this.canvas
     if (!canvas || !this.lastFx || !this.lastAudio) return
-    const ctx = canvas.getContext('2d')
+    const ctx = this.ctx2d ?? canvas.getContext('2d')
     if (!ctx) return
+    this.ctx2d = ctx
     const dpr = canvas.width / Math.max(1, this.logicalW)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    if (this.clearEachFrame || this.needsClear) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      this.needsClear = false
+    }
     ctx.scale(dpr, dpr)
     this.draw(ctx, this.logicalW, this.logicalH)
-    void dpr
   }
 
   /** Externes Cover-Canvas oder intern erzeugte Bewegt-Grafik als Quelle. */
@@ -105,6 +134,15 @@ export abstract class CanvasSceneBase implements VisualScene {
     const ictx = c.getContext('2d')
     if (!ictx) return c
     const t = this.time
+    // Interne Bewegt-Grafik höchstens 12×/s neu zeichnen (3 Szenen nutzen sie).
+    if (this.sourceCacheAt >= 0 && Math.abs(t - this.sourceCacheAt) < 1 / 12) return c
+    this.sourceCacheAt = t
+    this.internalVersion += 1
+    try {
+      c.dataset.version = 'internal:' + this.internalVersion
+    } catch {
+      // dataset optional
+    }
     const grad = ictx.createLinearGradient(0, 0, 320, 180)
     grad.addColorStop(0, cssColor(fx.palette.primary))
     grad.addColorStop(0.6, cssColor(fx.palette.secondary))
@@ -137,9 +175,14 @@ export abstract class CanvasSceneBase implements VisualScene {
         // ignored
       }
     }
+    if (this.ownCanvas && canvas && canvas.parentElement) canvas.remove()
+    this.ownCanvas = false
     this.canvas = null
+    this.ctx2d = null
     this.coverCanvas = null
     this.internalSource = null
+    this.internalVersion = 0
+    this.sourceCacheAt = -1
     this.lastFx = null
     this.lastAudio = null
   }
@@ -169,6 +212,7 @@ export class GrayScottScene extends CanvasSceneBase {
 
   constructor() {
     super('gray-scott-rd', 'Gray-Scott · Reaktion-Diffusion', 'organic')
+    this.clearEachFrame = false
     const seeded = seedGrayScott(this.size, 'symmetric')
     this.u.set(seeded.u)
     this.v.set(seeded.v)
@@ -197,7 +241,8 @@ export class GrayScottScene extends CanvasSceneBase {
     let params = GRAY_SCOTT_PRESETS.points
     if (GRAY_SCOTT_PRESETS.labyrinth) params = lerpGrayScott(params, GRAY_SCOTT_PRESETS.labyrinth, clamp01(audio.leadHold ?? 0) * hold)
     if (GRAY_SCOTT_PRESETS.coral) params = lerpGrayScott(params, GRAY_SCOTT_PRESETS.coral, clamp01(audio.padHold ?? 0) * hold * 0.7)
-    const substeps = fx.reducedMotion ? 2 : 4
+    // Weniger Teilschritte bei reduzierter Qualität/Reduced Motion (Stabilität bleibt).
+    const substeps = fx.reducedMotion ? 1 : this.scaleF < 0.75 ? 2 : 4
     for (let s = 0; s < substeps; s += 1) {
       stepGrayScott(this.u, this.v, this.nextU, this.nextV, this.size, params, 1)
       const tmpU = this.u; this.u = this.nextU; this.nextU = tmpU
@@ -269,6 +314,13 @@ export class XyOscilloscopeScene extends CanvasSceneBase {
 
   constructor() {
     super('xy-oscilloscope', 'XY-Oszilloskop · Lissajous', 'analog')
+    // Phosphor-Trail: kein Clear pro Frame (Canvas-Clear würde das Nachleuchten löschen).
+    this.clearEachFrame = false
+  }
+
+  override resize(width: number, height: number, scale = 1): void {
+    super.resize(width, height, scale)
+    this.everDrawn = false
   }
 
   override update(dt: number, audio: AudioState, fx: SceneFx): void {
@@ -339,12 +391,15 @@ export class XyOscilloscopeScene extends CanvasSceneBase {
 export class RuttEtraScene extends CanvasSceneBase {
   private sampleCanvas: HTMLCanvasElement | null = null
   private luminance: Float32Array | null = null
+  private lumSource: HTMLCanvasElement | null = null
+  private lumVersion = ''
   private sampleW = 128
   private sampleH = 72
   private kickSpring = new Spring(0)
 
   constructor() {
     super('rutt-etra-relief', 'Rutt-Etra · Liniengebirge', 'analog')
+    this.clearEachFrame = false
   }
 
   override init(ctx: SceneContext): void {
@@ -366,32 +421,42 @@ export class RuttEtraScene extends CanvasSceneBase {
     ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.72))
     ctx.fillRect(0, 0, w, h)
 
-    // Luminanz der Quelle (Cover oder interne Bewegt-Grafik) auslesen.
-    let lum: Float32Array | null = null
+    // Luminanz der Quelle (Cover oder interne Bewegt-Grafik) nur bei
+    // Quellwechsel/neuer Version auslesen: getImageData kostet ~5 ms/Frame,
+    // das statische Cover bleibt so praktisch kostenlos.
     const sampleCanvas = this.sampleCanvas
     if (sampleCanvas) {
       const sctx = sampleCanvas.getContext('2d')
       const source = this.sourceCanvas(fx)
-      if (sctx && source) {
+      const version = source?.dataset?.version ?? ''
+      const stale = source !== this.lumSource || version !== this.lumVersion
+      if (sctx && source && stale) {
         try {
           sctx.drawImage(source, 0, 0, this.sampleW, this.sampleH)
           const img = sctx.getImageData(0, 0, this.sampleW, this.sampleH)
-          lum = new Float32Array(this.sampleW * this.sampleH)
-          for (let i = 0; i < lum.length; i += 1) {
+          // Puffer wiederverwenden (keine 36-KB-Allokation pro Frame).
+          if (!this.luminance) this.luminance = new Float32Array(this.sampleW * this.sampleH)
+          const lumOut = this.luminance
+          for (let i = 0; i < lumOut.length; i += 1) {
             const o = i * 4
-            lum[i] = ((img.data[o] ?? 0) * 0.299 + (img.data[o + 1] ?? 0) * 0.587 + (img.data[o + 2] ?? 0) * 0.114) / 255
+            lumOut[i] = ((img.data[o] ?? 0) * 0.299 + (img.data[o + 1] ?? 0) * 0.587 + (img.data[o + 2] ?? 0) * 0.114) / 255
           }
-          this.luminance = lum
+          this.lumSource = source
+          this.lumVersion = version
         } catch {
-          lum = this.luminance
+          // Quelle nicht lesbar (CORS) → vorhandene Luminanz weiter nutzen.
         }
       }
     }
-    lum = lum ?? this.luminance
+    const lum = this.luminance
 
     const centroid = spectrumCentroid(audio.spectrum ?? [])
-    const rows = Math.max(40, Math.min(96, Math.round(h / 12)))
-    const segs = Math.max(28, Math.min(110, Math.round(w / 14)))
+    // Gitterdichte an der echten Canvas-Auflösung (Qualitätsregler) statt an
+    // den logischen CSS-Maßen → niedrige Qualität spart spürbar Linien.
+    const physW = this.canvas?.width ?? w
+    const physH = this.canvas?.height ?? h
+    const rows = Math.max(28, Math.min(84, Math.round(physH / 12)))
+    const segs = Math.max(22, Math.min(96, Math.round(physW / 14)))
     const ampBase = Math.min(w, h) * 0.17 * (gentle ? 0.45 : 1)
     const amp = ampBase * (1 + clamp01(this.kickSpring.value) * 0.9)
     const bassHold = clamp01(audio.bassHold ?? 0)
@@ -444,6 +509,9 @@ export function drawHalftoneLayers(
     const cos = Math.cos(layer.angle)
     const sin = Math.sin(layer.angle)
     ctx.fillStyle = cssColor(layer.color, opts.alpha)
+    // Alle Punkte einer Farbe in EINEM Pfad sammeln und einmal füllen:
+    // statt ~20.000 fill()-Aufrufen pro Frame nur noch 3 (große Ersparnis).
+    ctx.beginPath()
     for (let gy = -diag / 2; gy < diag / 2; gy += opts.cell) {
       for (let gx = -diag / 2; gx < diag / 2; gx += opts.cell) {
         const rx = gx * cos - gy * sin + w / 2
@@ -454,49 +522,94 @@ export function drawHalftoneLayers(
         const ink = 1 - clamp01(sample[layer.channel] ?? 0)
         const radius = ink * opts.cell * 0.62 * opts.pump
         if (radius < 0.5) continue
-        ctx.beginPath()
-        ctx.arc(rx + (layer.channel - 1) * opts.cell * 0.12, ry, radius, 0, Math.PI * 2)
-        ctx.fill()
+        const cx = rx + (layer.channel - 1) * opts.cell * 0.12
+        ctx.moveTo(cx + radius, ry)
+        ctx.arc(cx, ry, radius, 0, Math.PI * 2)
       }
     }
+    ctx.fill()
   }
 }
 
-function readSampler(
-  source: HTMLCanvasElement,
-  cache: { canvas: HTMLCanvasElement; data: Uint8ClampedArray; w: number; h: number } | null,
-  sampleW: number,
-  sampleH: number
-): ((u: number, v: number) => [number, number, number] | null) | null {
-  const ctx2d = cache?.canvas.getContext('2d')
-  if (!ctx2d) return null
-  try {
-    ctx2d.drawImage(source, 0, 0, sampleW, sampleH)
-    const img = ctx2d.getImageData(0, 0, sampleW, sampleH)
-    const data = img.data
-    return (u, v) => {
-      const sx = Math.min(sampleW - 1, Math.max(0, Math.floor(clamp01(u) * sampleW)))
-      const sy = Math.min(sampleH - 1, Math.max(0, Math.floor(clamp01(v) * sampleH)))
-      const o = (sy * sampleW + sx) * 4
-      return [(data[o] ?? 0) / 255, (data[o + 1] ?? 0) / 255, (data[o + 2] ?? 0) / 255]
+type ColorSampler = (u: number, v: number) => [number, number, number] | null
+
+/**
+ * Wiederverwendbare Pixel-Abtastung einer Canvas-Quelle. `getImageData`
+ * ist teuer (GPU-Readback, ~5 ms pro Aufruf) – deshalb wird nur neu
+ * gelesen, wenn sich die Quelle/Version ändert (Cover statisch, interne
+ * Grafik max. 12×/s) und optional nur jedes n-te Frame (Post-Pass).
+ */
+class SampledImage {
+  private canvas: HTMLCanvasElement | null = null
+  private data: Uint8ClampedArray | null = null
+  private sampler: ColorSampler | null = null
+  private source: HTMLCanvasElement | null = null
+  private version = ''
+  private frame = 0
+
+  private readonly w: number
+  private readonly h: number
+  private readonly refreshEvery: number
+
+  constructor(w: number, h: number, refreshEvery = 1) {
+    this.w = w
+    this.h = h
+    this.refreshEvery = refreshEvery
+  }
+
+  get(source: HTMLCanvasElement): ColorSampler | null {
+    if (typeof document === 'undefined') return null
+    const version = source.dataset?.version ?? ''
+    this.frame += 1
+    const same = source === this.source && version === this.version
+    const due = !this.data || !same || (this.refreshEvery > 1 && this.frame % this.refreshEvery === 0)
+    if (due) {
+      try {
+        if (!this.canvas) {
+          this.canvas = document.createElement('canvas')
+          this.canvas.width = this.w
+          this.canvas.height = this.h
+        }
+        const ctx = this.canvas.getContext('2d')
+        if (!ctx) return null
+        ctx.drawImage(source, 0, 0, this.w, this.h)
+        this.data = ctx.getImageData(0, 0, this.w, this.h).data
+        this.source = source
+        this.version = version
+        this.sampler = null
+      } catch {
+        // CORS/nicht lesbar → alte Daten behalten (oder null).
+        if (!this.data) return null
+      }
     }
-  } catch {
-    return null
+    if (!this.sampler && this.data) {
+      const data = this.data
+      const { w, h } = this
+      const out: [number, number, number] = [0, 0, 0]
+      this.sampler = (u, v) => {
+        const sx = Math.min(w - 1, Math.max(0, Math.floor(clamp01(u) * w)))
+        const sy = Math.min(h - 1, Math.max(0, Math.floor(clamp01(v) * h)))
+        const o = (sy * w + sx) * 4
+        out[0] = (data[o] ?? 0) / 255
+        out[1] = (data[o + 1] ?? 0) / 255
+        out[2] = (data[o + 2] ?? 0) / 255
+        return out
+      }
+    }
+    return this.sampler
   }
 }
 
 export class HalftoneScene extends CanvasSceneBase {
-  private sampleCanvas: HTMLCanvasElement | null = null
+  private samplerCache = new SampledImage(176, 99)
   private kickSpring = new Spring(0)
   private snapSpring = new Spring(0)
 
   constructor() {
     super('halftone-popart', 'Halftone · Pop-Art', 'analog')
-  }
-
-  override init(ctx: SceneContext): void {
-    super.init(ctx)
-    this.sampleCanvas = makeCanvas(176, 99)
+    this.clearEachFrame = false
+    // Rasterpunkte vertragen leichte Kantenglättung: 0.75× entlastet die Füllrate.
+    this.renderScaleFactor = 0.75
   }
 
   override update(dt: number, audio: AudioState, fx: SceneFx): void {
@@ -517,10 +630,14 @@ export class HalftoneScene extends CanvasSceneBase {
     ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0.08, 0.08, 0.1], 0.65))
     ctx.fillRect(0, 0, w, h)
     const source = this.sourceCanvas(fx)
-    if (!source || !this.sampleCanvas) return
-    const sampler = readSampler(source, { canvas: this.sampleCanvas, data: new Uint8ClampedArray(0), w: 176, h: 99 }, 176, 99)
+    if (!source) return
+    const sampler = this.samplerCache.get(source)
     if (!sampler) return
-    const cell = Math.max(7, Math.min(18, Math.min(w, h) / 64)) * (this.scaleF < 0.75 ? 1.35 : 1)
+    // Effektive Pixelskala (Qualität × Szenen-Renderfaktor): bei niedriger
+    // Qualität größere Rasterpunkte → konstant wenige Punkte pro Frame.
+    const effScale = this.scaleF * this.renderScaleFactor
+    const cellBase = Math.max(7, Math.min(18, Math.min(w, h) / 64))
+    const cell = cellBase * (effScale < 0.55 ? 1.55 : effScale < 0.7 ? 1.3 : 1)
     const pump = 1 + clamp01(this.kickSpring.value) * 0.45 + clamp01(audio.hatPulse ?? 0) * 0.12
     const shift = clamp01(this.snapSpring.value) * cell * 0.35
     ctx.save()
@@ -540,6 +657,10 @@ export class HalftoneScene extends CanvasSceneBase {
  * Rasterpunkte einer Quell-Canvas (interne Szene/Cover) mit
  * einstellbarer Stärke über das Bild. Rein Browser-seitig.
  */
+// Post-Pass: Abtastung nur alle 4 Frames neu lesen (getImageData ist teuer,
+// 100 ms Latenz der Rasterpunkte sind visuell unsichtbar).
+let postSamplerCache: SampledImage | null = null
+
 export function drawHalftonePost(
   ctx: CanvasRenderingContext2D,
   source: HTMLCanvasElement,
@@ -548,9 +669,9 @@ export function drawHalftonePost(
   strength: number,
   colors: [Rgb, Rgb, Rgb]
 ): void {
-  const sample = makeCanvas(160, 90)
-  if (!sample) return
-  const sampler = readSampler(source, { canvas: sample, data: new Uint8ClampedArray(0), w: 160, h: 90 }, 160, 90)
+  if (typeof document === 'undefined') return
+  if (!postSamplerCache) postSamplerCache = new SampledImage(160, 90, 4)
+  const sampler = postSamplerCache.get(source)
   if (!sampler) return
   const cell = Math.max(8, Math.min(18, Math.min(w, h) / 60))
   drawHalftoneLayers(ctx, w, h, sampler, { cell, pump: 1, alpha: clamp01(strength) * 0.9, colors })
@@ -572,6 +693,8 @@ export class SlitScanScene extends CanvasSceneBase {
 
   constructor() {
     super('slit-scan', 'Slit-Scan · Zeitverzerrung', 'cover-media')
+    this.clearEachFrame = false
+    this.renderScaleFactor = 0.75
   }
 
   override init(ctx: SceneContext): void {
@@ -660,6 +783,7 @@ export class CoverTileWaveScene extends CanvasSceneBase {
 
   constructor() {
     super('cover-tile-wave', 'Cover-Kachel-Welle', 'cover-media')
+    this.clearEachFrame = false
   }
 
   override resize(width: number, height: number, scale = 1): void {
@@ -771,12 +895,13 @@ export class FftTerrainScene extends CanvasSceneBase {
   private scrollPos = 0
   private lastPushed = 0
   private skyGrad: CanvasGradient | null = null
-  private skyGradH = 0
+  private skyGradKey = ''
   private sunGrad: CanvasGradient | null = null
   private sunGradKey = ''
 
   constructor() {
     super('fft-terrain-flyover', 'FFT-Terrain · Überflug', 'generative-world')
+    this.clearEachFrame = false
     this.renderScaleFactor = 0.78
     const flat = terrainRow([], TERRAIN_COLS)
     for (let i = 0; i < TERRAIN_ROWS; i += 1) this.ring.push([...flat])
@@ -818,22 +943,25 @@ export class FftTerrainScene extends CanvasSceneBase {
     const audio = this.lastAudio
     if (!fx || !audio) return
     const horizonY = h * 0.62
-    if (!this.skyGrad || this.skyGradH !== Math.round(horizonY)) {
-      this.skyGradH = Math.round(horizonY)
+    // Palette in den Cache-Schlüssel: Songwechsel färbt Himmel/Sonne neu.
+    const palKey = paletteCacheKey(fx.palette)
+    const skyKey = Math.round(horizonY) + '|' + palKey
+    if (!this.skyGrad || this.skyGradKey !== skyKey) {
+      this.skyGradKey = skyKey
       const sky = ctx.createLinearGradient(0, 0, 0, horizonY)
-      sky.addColorStop(0, cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.75)))
-      sky.addColorStop(0.7, cssColor(lerpRgb(fx.palette.secondary, [0, 0, 0], 0.35)))
-      sky.addColorStop(1, cssColor(fx.palette.accent, 0.85))
+      sky.addColorStop(0, cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.45)))
+      sky.addColorStop(0.7, cssColor(lerpRgb(fx.palette.secondary, [0, 0, 0], 0.15)))
+      sky.addColorStop(1, cssColor(fx.palette.accent, 0.95))
       this.skyGrad = sky
     }
     ctx.fillStyle = this.skyGrad
     ctx.fillRect(0, 0, w, horizonY)
-    ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.82))
+    ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.62))
     ctx.fillRect(0, horizonY, w, h - horizonY)
 
     // Sonne aus dem Cover-Gradienten hinter dem Horizont (gecacht).
     const sunR = Math.min(w, h) * 0.24
-    const sunKey = Math.round(sunR) + '|' + Math.round(horizonY)
+    const sunKey = Math.round(sunR) + '|' + Math.round(horizonY) + '|' + palKey
     if (!this.sunGrad || this.sunGradKey !== sunKey) {
       this.sunGradKey = sunKey
       const sunGrad = ctx.createLinearGradient(0, horizonY - sunR, 0, horizonY + sunR)
@@ -845,18 +973,24 @@ export class FftTerrainScene extends CanvasSceneBase {
     ctx.arc(w / 2, horizonY, sunR, 0, Math.PI * 2)
     ctx.fillStyle = this.sunGrad
     ctx.fill()
-    ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.6), 0.9)
+    ctx.fillStyle = cssColor(lerpRgb(fx.palette.primary, [0, 0, 0], 0.45), 0.9)
     for (let i = 0; i < 3; i += 1) {
-      ctx.fillRect(w / 2 - sunR, horizonY + sunR * (0.25 + i * 0.22), sunR * 2, 2 + i * 3)
+      ctx.fillRect(w / 2 - sunR, horizonY + sunR * (0.25 + i * 0.22), sunR * 2, 3 + i * 4)
     }
 
     const frac = this.scrollPos - Math.floor(this.scrollPos)
     const rowCount = this.ring.length
     const downbeatGlow = audio.isDownbeat ? clamp01(audio.downbeatPulse ?? 0) : 0
+    // Qualitätsabhängige Gitterdichte (niedrige Stufe: gröbere Spalten/Zeilen).
+    const detail = terrainDetail(this.scaleF)
+    const cols: number[] = []
+    for (let c = 0; c < TERRAIN_COLS; c += detail.colStep) cols.push(c)
+    if (cols[cols.length - 1] !== TERRAIN_COLS - 1) cols.push(TERRAIN_COLS - 1)
     for (let idx = rowCount - 1; idx >= 0; idx -= 1) {
       const f = rowCount <= 1 ? 1 : 1 - idx / (rowCount - 1)
       // Ferne Zeilen ausdünnen (spart Strokes nahe dem Horizont).
       if (f < 0.3 && idx % 2 === 1) continue
+      if (detail.rowSkip > 0 && f < 0.55 && idx % (detail.rowSkip + 1) === 1) continue
       const yBase = horizonY + (h - horizonY) * Math.pow(f, 1.75)
       const spread = 0.3 + 0.85 * f
       const maxH = (h - horizonY) * (0.14 + 0.5 * f)
@@ -866,18 +1000,19 @@ export class FftTerrainScene extends CanvasSceneBase {
       const rowB = this.ring.getFromNewest(Math.floor(sampleIdx) + 1) ?? rowA
       if (!rowA) continue
       ctx.beginPath()
-      for (let c = 0; c < TERRAIN_COLS; c += 1) {
+      for (let ci = 0; ci < cols.length; ci += 1) {
+        const c = cols[ci] ?? 0
         const va = rowA[c] ?? 0
         const vb = rowB ? (rowB[c] ?? 0) : va
         const hv = va + (vb - va) * frac
         const px = w / 2 + (c / (TERRAIN_COLS - 1) - 0.5) * w * spread * 1.2
         const py = yBase - hv * maxH * (0.35 + 0.65 * f)
-        if (c === 0) ctx.moveTo(px, py)
+        if (ci === 0) ctx.moveTo(px, py)
         else ctx.lineTo(px, py)
       }
       const col = lerpRgb(fx.palette.secondary, fx.palette.accent, f)
-      ctx.strokeStyle = cssColor(col, 0.16 + 0.62 * f)
-      ctx.lineWidth = 1 + 1.8 * f
+      ctx.strokeStyle = cssColor(col, 0.34 + 0.66 * f)
+      ctx.lineWidth = 1.2 + 2.2 * f
       ctx.stroke()
       if (idx < 4) {
         ctx.lineTo(w / 2 + w * 0.6 * spread, h)
@@ -960,8 +1095,11 @@ export function drawTypoEcho(
     ctx.shadowColor = cssColor(fx.palette.accent, 0.7)
     ctx.shadowBlur = 26 * leadHold * fx.pulseCap
   }
-  ctx.fillStyle = cssColor(fx.palette.accent, 0.22 * alpha + 0.1 * leadHold * alpha)
+  ctx.fillStyle = cssColor(fx.palette.accent, 0.55 * alpha + 0.25 * leadHold * alpha)
   ctx.fillText(word, 0, 0)
+  // Zweite, leicht versetzte Kontur gibt dem Wort Tiefe (ebenfalls gedeckelt).
+  ctx.fillStyle = cssColor(fx.palette.secondary, 0.22 * alpha)
+  ctx.fillText(word, size * 0.012, size * 0.012)
   ctx.shadowBlur = 0
   try {
     canvas2d.letterSpacing = '0px'
@@ -976,6 +1114,7 @@ export class TypoEchoScene extends CanvasSceneBase {
 
   constructor() {
     super('typo-echo', 'Typo-Echo', 'typo')
+    this.clearEachFrame = false
   }
 
   override update(dt: number, audio: AudioState, fx: SceneFx): void {
@@ -1002,7 +1141,7 @@ export class TypoEchoScene extends CanvasSceneBase {
     ctx.beginPath()
     ctx.arc(w / 2, h * 0.54, Math.min(w, h) * 0.46, 0, Math.PI * 2)
     ctx.fill()
-    drawTypoEcho(ctx, w, h, this.state.word, this.state.fade, audio, fx, 0.5)
+    drawTypoEcho(ctx, w, h, this.state.word, this.state.fade, audio, fx, 0.8)
   }
 }
 
