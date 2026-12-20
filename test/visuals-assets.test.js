@@ -6,6 +6,7 @@ import {
   classifyFigureMime,
   removeCornerBackground,
   scaledSize,
+  seedDefaultFiguresIfEmpty,
   sniffAnimated,
   validateFigureFile
 } from '../src/renderer/src/visuals/customAssets.ts'
@@ -152,6 +153,84 @@ describe('CustomAssetManager (memory store)', () => {
       }),
       /nicht unterstützt/
     )
+  })
+})
+
+describe('seedDefaultFiguresIfEmpty (gebündelte Standard-Figuren)', () => {
+  const gifBlob = () => new Blob([new Uint8Array([71, 73, 70, 56])], { type: 'image/gif' })
+  const seed = (name, enabled = true) => ({
+    name,
+    collection: 'Animals',
+    enabled,
+    scale: 1,
+    motionStyle: 'bounce',
+    jumpStrength: 1,
+    flipX: false,
+    mask: 'original',
+    animated: true,
+    width: 96,
+    height: 96
+  })
+  const makeFlags = () => {
+    let seeded = false
+    return {
+      hasSeeded: () => seeded,
+      markSeeded: () => {
+        seeded = true
+      },
+      get value() {
+        return seeded
+      }
+    }
+  }
+
+  test('leere Bibliothek: alle Standard-Figuren werden mit ihren Flags übernommen', async () => {
+    const manager = new CustomAssetManager(new MemoryAssetStore())
+    const flags = makeFlags()
+    const count = await seedDefaultFiguresIfEmpty(
+      manager,
+      [seed('cat-a'), seed('cat-b', false)],
+      async () => gifBlob(),
+      flags
+    )
+    assert.equal(count, 2)
+    assert.equal(flags.value, true)
+    const list = await manager.list()
+    assert.equal(list.length, 2)
+    assert.deepEqual(await manager.collections(), ['Animals'])
+    // Aktiviert-Status aus dem Manifest bleibt erhalten.
+    assert.equal((await manager.activeFigures('Animals')).length, 1)
+    assert.equal(list.find((f) => f.name === 'cat-b').enabled, false)
+  })
+
+  test('nur einmal: zweiter Aufruf mit gesetztem Flag fügt nichts hinzu', async () => {
+    const manager = new CustomAssetManager(new MemoryAssetStore())
+    const flags = makeFlags()
+    await seedDefaultFiguresIfEmpty(manager, [seed('cat-a')], async () => gifBlob(), flags)
+    const again = await seedDefaultFiguresIfEmpty(
+      manager,
+      [seed('cat-a')],
+      async () => gifBlob(),
+      flags
+    )
+    assert.equal(again, 0)
+    assert.equal((await manager.list()).length, 1)
+  })
+
+  test('bereits gefüllte Bibliothek wird nie verändert (keine Duplikate)', async () => {
+    const manager = new CustomAssetManager(new MemoryAssetStore())
+    await manager.add({ ...seed('eigen'), blob: gifBlob() })
+    const flags = makeFlags()
+    const count = await seedDefaultFiguresIfEmpty(
+      manager,
+      [seed('cat-a'), seed('cat-b')],
+      async () => gifBlob(),
+      flags
+    )
+    assert.equal(count, 0)
+    assert.equal(flags.value, true, 'Flag wird auch bei gefüllter Bibliothek gesetzt')
+    const names = (await manager.list()).map((f) => f.name)
+    assert.deepEqual(names, ['eigen'])
   })
 })
 

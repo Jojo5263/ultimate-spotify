@@ -346,6 +346,52 @@ export class CustomAssetManager {
   }
 }
 
+/** Metadaten einer mitgelieferten Standard-Figur (ohne Bilddaten). */
+export type DefaultFigureSeed = {
+  name: string
+  collection: string
+  enabled: boolean
+  scale: number
+  motionStyle: FigureMotionStyle
+  jumpStrength: number
+  flipX: boolean
+  mask: FigureMask
+  animated: boolean
+  width: number
+  height: number
+}
+
+/**
+ * Mitgelieferte Standard-Figuren (z. B. „Animals“) einmalig in eine leere
+ * Figurenbibliothek übernehmen. Danach sind sie normale, verwaltbare
+ * Figuren (aktivieren/deaktivieren/löschen). Schon-seeded-Flag wird vom
+ * Aufrufer persistiert, damit ein später geleertes Archiv nicht erneut
+ * befüllt wird; eine bereits gefüllte Bibliothek wird nie verändert.
+ * Gibt die Anzahl übernommener Figuren zurück. Pure Manager-Logik
+ * (testbar) – Laden der Bilddaten ist injiziert.
+ */
+export async function seedDefaultFiguresIfEmpty(
+  manager: CustomAssetManager,
+  defaults: DefaultFigureSeed[],
+  loadBlob: (seed: DefaultFigureSeed) => Promise<Blob>,
+  flags: { hasSeeded(): boolean; markSeeded(): void }
+): Promise<number> {
+  if (flags.hasSeeded()) return 0
+  const existing = await manager.list()
+  if (existing.length > 0) {
+    flags.markSeeded()
+    return 0
+  }
+  let count = 0
+  for (const seed of defaults) {
+    const blob = await loadBlob(seed)
+    await manager.add({ ...seed, blob })
+    count += 1
+  }
+  flags.markSeeded()
+  return count
+}
+
 let sharedManager: Promise<CustomAssetManager> | null = null
 
 /** Singleton: IndexedDB, mit In-Memory-Fallback (z. B. privater Modus). */

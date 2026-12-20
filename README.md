@@ -403,7 +403,10 @@ Weitere Eigenschaften:
   Orbit, Schwerelosigkeit, Spiegel-Duo, Screensaver/Perimeter/Flyby);
   Profile `balanced` (sanft) und `concert` (Techno, flashy);
   Farbquellen Albumcover oder Preset-Palettes; eigene Figuren-Bilder sind
-  per Drag & Drop importierbar. Einstellungen für Intensität, Tempo,
+  per Drag & Drop importierbar. Als Standard-Figuren sind die animierten
+  „Animals“-GIFs mitgeliefert: Beim ersten Start werden sie in eine leere
+  Figurenbibliothek übernommen (Collection „Animals“, danach wie eigene
+  Figuren verwaltbar – deaktivieren, anpassen oder löschen inklusive). Einstellungen für Intensität, Tempo,
   Empfindlichkeit, Punch, Band-Gains (Bass/Mitten/Höhen), Beam/Jump/Hold-
   Stärke, Reaktionen pro Beat (0,25–4), festes BPM (80–160) und
   „Ruhige Bewegung“ (wie `prefers-reduced-motion`, Standard: System) —

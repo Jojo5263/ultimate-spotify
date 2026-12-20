@@ -3,6 +3,7 @@ import {
   getFigureManager,
   type StoredFigure
 } from '../visuals/customAssets.ts'
+import { seedBundledDefaults } from '../visuals/builtinFigures.ts'
 import type { ResolvedFigure } from '../visuals/scenes'
 
 /**
@@ -45,6 +46,13 @@ export function useCustomFigures(activeSet: string): { figures: ResolvedFigure[]
     const load = async (): Promise<void> => {
       try {
         const manager = await getFigureManager()
+        // Mitgelieferte Standard-Figuren („Animals“) beim ersten Start in
+        // eine leere Bibliothek übernehmen. Danach normale Figuren.
+        try {
+          await seedBundledDefaults(manager)
+        } catch {
+          // Standard-Figuren sind ein Zusatz – Laden geht auch ohne sie.
+        }
         const all = await manager.list()
         if (!alive) return
         setStored(all)
