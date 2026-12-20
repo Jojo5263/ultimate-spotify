@@ -6,6 +6,23 @@ import type { PaletteRgb } from './palette'
 import { SpriteArena } from './spriteArena'
 import { IlluminatiScene } from './illuminatiScene'
 import { MlgScene } from './mlgScene'
+import {
+  DrosteScene,
+  GravitationalLensScene,
+  LiquidChromeScene,
+  MoireScene,
+  RorschachScene
+} from './shaderScenes'
+import {
+  CoverTileWaveScene,
+  FftTerrainScene,
+  GrayScottScene,
+  HalftoneScene,
+  RuttEtraScene,
+  SlitScanScene,
+  TypoEchoScene,
+  XyOscilloscopeScene
+} from './canvas13Scenes'
 import type { FigureMask, FigureMotionStyle } from './customAssets'
 
 /**
@@ -21,6 +38,8 @@ export type SceneContext = {
   figuresCanvas: HTMLCanvasElement
   /** DOM-Layer für animierte GIF/WebP-Figuren (<img>, nativ animiert). */
   animatedLayer: HTMLElement
+  /** CORS-sicheres Cover-Canvas (256², vom Stage geladen oder prozedural). */
+  coverCanvas?: HTMLCanvasElement | null
 }
 
 export type ResolvedFigure = {
@@ -69,12 +88,29 @@ export type SceneFx = {
   maxFigures: number
   /** Zeichenfläche in CSS-Pixeln. */
   viewport: { width: number; height: number }
+  /** Aktuelle Lyrics-Zeile (Typo-Echo), leer bei Instrumental/Pause. */
+  typoText?: string
+  /** Songtitel + Artist als Typo-Fallback. */
+  trackLabel?: string
+  /** Droste-Zoom-Richtung aus den Einstellungen. */
+  drosteDirection?: 'in' | 'out'
 }
 
 export interface VisualScene {
   id: string
   name: string
-  category: 'fractal' | 'figures' | 'mix' | 'illuminati' | 'mlg'
+  category:
+    | 'fractal'
+    | 'figures'
+    | 'mix'
+    | 'illuminati'
+    | 'mlg'
+    | 'hypnotic'
+    | 'organic'
+    | 'analog'
+    | 'cover-media'
+    | 'generative-world'
+    | 'typo'
   init(ctx: SceneContext): void
   update(dt: number, audio: AudioState, fx: SceneFx): void
   render(): void
@@ -90,7 +126,20 @@ export const SCENE_DISPLAY_NAMES: Record<string, string> = {
   figures: 'Figuren',
   mix: 'Mix',
   illuminati: 'Illuminati · Synthwave',
-  mlg: 'MLG · Trickshot'
+  mlg: 'MLG · Trickshot',
+  'moire-interference': 'Moiré-Interferenz',
+  'droste-cover-zoom': 'Droste · Cover-Zoom',
+  'gravitational-lens': 'Gravitationslinse',
+  'liquid-chrome-metaballs': 'Liquid Chrome',
+  'rorschach-ink': 'Rorschach · Tinte',
+  'gray-scott-rd': 'Gray-Scott · Reaktion-Diffusion',
+  'xy-oscilloscope': 'XY-Oszilloskop',
+  'rutt-etra-relief': 'Rutt-Etra · Liniengebirge',
+  'halftone-popart': 'Halftone · Pop-Art',
+  'slit-scan': 'Slit-Scan · Zeitverzerrung',
+  'cover-tile-wave': 'Cover-Kachel-Welle',
+  'fft-terrain-flyover': 'FFT-Terrain · Überflug',
+  'typo-echo': 'Typo-Echo'
 }
 
 export function sceneDisplayName(key: string): string {
@@ -103,6 +152,23 @@ export function createScene(key: string): VisualScene {
   if (key === 'mix') return new MixScene()
   if (key === 'illuminati') return new IlluminatiScene()
   if (key === 'mlg') return new MlgScene()
+  const extraScenes: Record<string, () => VisualScene> = {
+    'moire-interference': () => new MoireScene(),
+    'droste-cover-zoom': () => new DrosteScene(),
+    'gravitational-lens': () => new GravitationalLensScene(),
+    'liquid-chrome-metaballs': () => new LiquidChromeScene(),
+    'rorschach-ink': () => new RorschachScene(),
+    'gray-scott-rd': () => new GrayScottScene(),
+    'xy-oscilloscope': () => new XyOscilloscopeScene(),
+    'rutt-etra-relief': () => new RuttEtraScene(),
+    'halftone-popart': () => new HalftoneScene(),
+    'slit-scan': () => new SlitScanScene(),
+    'cover-tile-wave': () => new CoverTileWaveScene(),
+    'fft-terrain-flyover': () => new FftTerrainScene(),
+    'typo-echo': () => new TypoEchoScene()
+  }
+  const makeExtra = extraScenes[key]
+  if (makeExtra) return makeExtra()
   if (key.startsWith('fractal:')) {
     const preset = key.slice('fractal:'.length) as FractalPreset
     if (preset === 'kaleido' || preset === 'waves' || preset === 'julia') {

@@ -12,8 +12,45 @@ export const AUTO_SCENES = [
   'illuminati',
   'mlg',
   'fractal:kaleido',
-  'fractal:waves'
+  'fractal:waves',
+  'moire-interference',
+  'droste-cover-zoom',
+  'gravitational-lens',
+  'liquid-chrome-metaballs',
+  'rorschach-ink',
+  'gray-scott-rd',
+  'xy-oscilloscope',
+  'rutt-etra-relief',
+  'halftone-popart',
+  'slit-scan',
+  'cover-tile-wave',
+  'fft-terrain-flyover',
+  'typo-echo'
 ] as const
+
+/** Stil-Kategorie je Szenen-Schlüssel (für Kontrast-Rotation + UI-Gruppen). */
+export const SCENE_CATEGORIES: Record<string, string> = {
+  'fractal:julia': 'fractal',
+  'fractal:kaleido': 'fractal',
+  'fractal:waves': 'fractal',
+  figures: 'figures',
+  mix: 'mix',
+  illuminati: 'illuminati',
+  mlg: 'mlg',
+  'moire-interference': 'hypnotic',
+  'droste-cover-zoom': 'hypnotic',
+  'gravitational-lens': 'hypnotic',
+  'liquid-chrome-metaballs': 'organic',
+  'rorschach-ink': 'organic',
+  'gray-scott-rd': 'organic',
+  'xy-oscilloscope': 'analog',
+  'rutt-etra-relief': 'analog',
+  'halftone-popart': 'analog',
+  'slit-scan': 'cover-media',
+  'cover-tile-wave': 'cover-media',
+  'fft-terrain-flyover': 'generative-world',
+  'typo-echo': 'typo'
+}
 
 /**
  * Effektiv aktivierte Auto-Szenen aus der Nutzer-Auswahl auflösen:
@@ -141,32 +178,63 @@ export class AutoDirector {
     return Math.max(0, Math.min(1, p))
   }
 
+  private categoryOf(key: string): string {
+    return SCENE_CATEGORIES[key] ?? 'fractal'
+  }
+
   private pickNext(energy: number): string {
-    const calm = ['fractal:julia', 'illuminati', 'mix', 'fractal:waves']
-    const driven = ['figures', 'mix', 'mlg', 'fractal:kaleido']
+    const calm = [
+      'fractal:julia',
+      'illuminati',
+      'rorschach-ink',
+      'gravitational-lens',
+      'droste-cover-zoom',
+      'typo-echo',
+      'mix',
+      'fractal:waves'
+    ]
+    const driven = [
+      'figures',
+      'mlg',
+      'mix',
+      'liquid-chrome-metaballs',
+      'fft-terrain-flyover',
+      'cover-tile-wave',
+      'halftone-popart',
+      'moire-interference',
+      'fractal:kaleido'
+    ]
     const preferred = energy < 0.22 ? calm : energy > 0.55 ? driven : null
-    if (preferred) {
-      // Nächste bevorzugte Szene in Rotationsreihenfolge (nie dieselbe).
-      for (let step = 1; step <= this.pool.length; step += 1) {
-        const idx = this.pool.indexOf(this.active)
-        const cand = this.pool[(idx + step) % this.pool.length]
-        if (cand !== this.active && preferred.includes(cand)) return cand
-      }
-    }
     const idx = this.pool.indexOf(this.active)
-    return this.pool[(idx + 1) % this.pool.length]
+    const currentCat = this.categoryOf(this.active)
+    const scan = (requirePreferred: boolean, requireContrast: boolean): string | null => {
+      for (let step = 1; step <= this.pool.length; step += 1) {
+        const cand = this.pool[(idx + step) % this.pool.length]
+        if (!cand || cand === this.active) continue
+        if (requirePreferred && preferred && !preferred.includes(cand)) continue
+        if (requireContrast && this.categoryOf(cand) === currentCat) continue
+        return cand
+      }
+      return null
+    }
+    return (
+      scan(true, true) ??
+      scan(true, false) ??
+      scan(false, true) ??
+      this.pool[(idx + 1) % this.pool.length]
+    )
   }
 
   /** Energischste Szene aus dem Pool (Mix vor Figuren) – für Drop-Wechsel. */
   private pickEnergetic(): string | null {
-    for (const cand of ['mix', 'mlg', 'figures', 'fractal:kaleido']) {
+    for (const cand of ['mix', 'mlg', 'liquid-chrome-metaballs', 'fft-terrain-flyover', 'cover-tile-wave', 'figures', 'halftone-popart', 'fractal:kaleido']) {
       if (cand !== this.active && this.pool.includes(cand)) return cand
     }
     return null
   }
 
   private pickCalm(): string | null {
-    for (const cand of ['fractal:julia', 'illuminati', 'fractal:waves', 'mix']) {
+    for (const cand of ['fractal:julia', 'illuminati', 'rorschach-ink', 'gravitational-lens', 'droste-cover-zoom', 'typo-echo', 'fractal:waves', 'mix']) {
       if (cand !== this.active && this.pool.includes(cand)) return cand
     }
     return null

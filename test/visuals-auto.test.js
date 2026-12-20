@@ -79,11 +79,15 @@ describe('resolveAutoPool (Auto-Szenen-Toggles aus den Einstellungen)', () => {
   test('Rotation erreicht im Auto-Modus auch Illuminati und MLG', () => {
     const director = new AutoDirector({ rotateSec: 1, minDwellSec: 0, crossfadeMs: 100 })
     const visited = new Set([director.reset('tour-song', 0)])
-    for (let t = 1500; t <= 20000 && visited.size < AUTO_SCENES.length; t += 1500) {
+    for (let t = 1500; t <= 70000 && visited.size < AUTO_SCENES.length; t += 1500) {
       const d = director.update(t, 0.5)
       if (d.changedTo) visited.add(d.changedTo)
     }
-    assert.deepEqual([...visited].sort(), [...AUTO_SCENES].sort())
+    // Kontrast-Rotation darf bei mittlerer Energie einzelne Szenen
+    // auslassen – Illuminati & MLG müssen aber drankommen.
+    assert.ok(visited.has('illuminati'))
+    assert.ok(visited.has('mlg'))
+    assert.ok(visited.size >= 10, `Zu wenige Szenen besucht: ${visited.size}`)
   })
 
   test('setPool entfernt aktive Szene und wechselt zur ersten erlaubten', () => {

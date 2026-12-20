@@ -37,7 +37,20 @@ const VISUAL_MODE_LABELS: Record<VisualMode, string> = {
   figures: 'Figuren',
   mix: 'Mix',
   illuminati: 'Illuminati',
-  mlg: 'MLG'
+  mlg: 'MLG',
+  'moire-interference': 'Moiré',
+  'droste-cover-zoom': 'Droste',
+  'gravitational-lens': 'Gravitation',
+  'liquid-chrome-metaballs': 'Liquid Chrome',
+  'rorschach-ink': 'Rorschach',
+  'gray-scott-rd': 'Gray-Scott',
+  'xy-oscilloscope': 'Oszilloskop',
+  'rutt-etra-relief': 'Rutt-Etra',
+  'halftone-popart': 'Halftone',
+  'slit-scan': 'Slit-Scan',
+  'cover-tile-wave': 'Kachel-Welle',
+  'fft-terrain-flyover': 'FFT-Terrain',
+  'typo-echo': 'Typo-Echo'
 }
 
 function sourceLabel(source: LyricsResult['source']): string {
@@ -706,6 +719,9 @@ export function KaraokeOverlay({
           settings={effectiveVisualSettings}
           palette={palette ?? fallbackPalette}
           trackKey={track.uri || track.name}
+          coverUrl={track.cover || undefined}
+          lyricText={timedLines[highlightIndex]?.text ?? timedLines[currentIndex]?.text ?? ''}
+          trackLabel={track.name + ' ' + (track.artists ?? []).join(' ')}
           onVisualOffsetChange={(ms) => setVisualOffsetMsState(clampVisualOffsetMs(ms))}
         />
       ) : null}

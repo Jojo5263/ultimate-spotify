@@ -18,7 +18,9 @@ import {
   clampFixedBpm,
   clampReactionsPerBeat,
   clampJumpScale,
+  clampHalftoneStrength,
   clampMaxFigures,
+  clampTypoEchoOpacity,
   clampVisualDim,
   clampVisualOffsetMs,
   clampVisualHoldScale,
@@ -33,6 +35,9 @@ import {
 import { clonePalette, lerpPalette, paletteFromHslStrings, phrasePalette, presetPalette, type PaletteRgb } from './palette'
 import { QualityScaler } from './quality'
 import { createScene, type SceneContext, type SceneFx, type VisualScene } from './scenes'
+import { drawHalftonePost, drawTypoEcho } from './canvas13Scenes'
+import { coverFallbackPixels, extractTypoWord } from './viz13Logic'
+import { expApproach } from './physics'
 import { readLatestVisualFrame } from './visualFrameFeed'
 
 export type VisualStageHandle = {
@@ -46,6 +51,12 @@ type Props = {
   settings: Settings
   palette: Palette
   trackKey: string
+  /** Albumcover-URL (CORS-sichere Texturquelle der 13er-Szenen). */
+  coverUrl?: string
+  /** Aktuelle Lyrics-Zeile fürs Typo-Echo. */
+  lyricText?: string
+  /** Songtitel + Artist als Typo-Fallback. */
+  trackLabel?: string
   /** Debug-Overlay: Offset direkt (±20 ms) ändern (persistiert der Aufrufer). */
   onVisualOffsetChange?: (ms: number) => void
 }
@@ -77,7 +88,7 @@ function smoothstep01(t: number): number {
  * Wird nur gemountet, wenn Visuals aktiv sind.
  */
 export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualStage(
-  { settings, palette, trackKey, onVisualOffsetChange },
+  { settings, palette, trackKey, coverUrl, lyricText, trackLabel, onVisualOffsetChange },
   ref
 ) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -85,6 +96,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
   const bgHostRefs = useRef<Array<HTMLDivElement | null>>([])
   const figuresCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([])
   const animatedRefs = useRef<Array<HTMLDivElement | null>>([])
+  const typoCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([])
+  const halftoneCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([])
+  const coverCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const coverStatusRef = useRef<'COVER_CORS_OK' | 'PROCEDURAL_FALLBACK'>('PROCEDURAL_FALLBACK')
+  const lastCoverKeyRef = useRef<string>('')
+  const typoOverlayStateRef = useRef<{ word: string; fade: number }>({ word: '', fade: 0 })
   const scrimRefs = useRef<Array<HTMLDivElement | null>>([])
   const debugFilterRef = useRef<DebugFilter>('all')
   const debugSourceRef = useRef<HTMLSpanElement>(null)
@@ -110,8 +127,8 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
   const { figures: customFigures } = useCustomFigures(settings.visualFigureSet ?? '')
 
-  const liveRef = useRef({ settings, palette, trackKey, customFigures, onVisualOffsetChange })
-  liveRef.current = { settings, palette, trackKey, customFigures, onVisualOffsetChange }
+  const liveRef = useRef({ settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange })
+  liveRef.current = { settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange }
 
   useImperativeHandle(ref, () => ({
     pulseLyrics: () => {
@@ -122,7 +139,64 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     }
   }))
 
+  const ensureCoverCanvas = (): HTMLCanvasElement | null => {
+    if (coverCanvasRef.current) return coverCanvasRef.current
+    if (typeof document === 'undefined') return null
+    const c = document.createElement('canvas')
+    c.width = 256
+    c.height = 256
+    coverCanvasRef.current = c
+    return c
+  }
+
+  const drawProceduralCover = (canvas: HTMLCanvasElement, pal: PaletteRgb, seedKey: string): void => {
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    coverStatusRef.current = 'PROCEDURAL_FALLBACK'
+    try {
+      const pixels = coverFallbackPixels(256, pal.primary, pal.secondary, pal.accent, seedKey)
+      const imgData = ctx.createImageData(256, 256)
+      imgData.data.set(pixels)
+      ctx.putImageData(imgData, 0, 0)
+      canvas.dataset.version = seedKey + '|PROCEDURAL_FALLBACK'
+    } catch {
+      // Prozeduraler Verlauf als letzte Stufe.
+      ctx.fillStyle = '#160a2e'
+      ctx.fillRect(0, 0, 256, 256)
+    }
+  }
+
+  const loadCoverIntoCanvas = (url: string | undefined, seedKey: string): void => {
+    const canvas = ensureCoverCanvas()
+    if (!canvas) return
+    const pal = paletteFromHslStrings(liveRef.current.palette)
+    if (!url) {
+      drawProceduralCover(canvas, pal, seedKey)
+      return
+    }
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      try {
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('kein 2d-ctx')
+        const iw = img.naturalWidth || 256
+        const ih = img.naturalHeight || 256
+        const side = Math.min(iw, ih)
+        ctx.clearRect(0, 0, 256, 256)
+        ctx.drawImage(img, (iw - side) / 2, (ih - side) / 2, side, side, 0, 0, 256, 256)
+        coverStatusRef.current = 'COVER_CORS_OK'
+        canvas.dataset.version = seedKey + '|COVER_CORS_OK'
+      } catch {
+        drawProceduralCover(canvas, pal, seedKey)
+      }
+    }
+    img.onerror = () => drawProceduralCover(canvas, pal, seedKey)
+    img.src = url
+  }
+
   useEffect(() => {
+    ensureCoverCanvas()
     const engine = engineRef.current as AudioReactiveEngine
     const director = directorRef.current as AutoDirector
     const scenes: Array<VisualScene | null> = [null, null]
@@ -151,7 +225,8 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     const slotCtx = (i: number): SceneContext => ({
       bgHost: bgHostRefs.current[i] as HTMLDivElement,
       figuresCanvas: figuresCanvasRefs.current[i] as HTMLCanvasElement,
-      animatedLayer: animatedRefs.current[i] as HTMLDivElement
+      animatedLayer: animatedRefs.current[i] as HTMLDivElement,
+      coverCanvas: coverCanvasRef.current
     })
 
     const applySizes = (cssW: number, cssH: number, scale: number): void => {
@@ -160,6 +235,16 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         if (canvas) {
           canvas.width = Math.max(2, Math.round(cssW * scale))
           canvas.height = Math.max(2, Math.round(cssH * scale))
+        }
+        const typoCanvasEl = typoCanvasRefs.current[i]
+        if (typoCanvasEl) {
+          typoCanvasEl.width = Math.max(2, Math.round(cssW * scale))
+          typoCanvasEl.height = Math.max(2, Math.round(cssH * scale))
+        }
+        const halftoneCanvasEl = halftoneCanvasRefs.current[i]
+        if (halftoneCanvasEl) {
+          halftoneCanvasEl.width = Math.max(2, Math.round(cssW * scale * 0.6))
+          halftoneCanvasEl.height = Math.max(2, Math.round(cssH * scale * 0.6))
         }
         scenes[i]?.resize(cssW, cssH, scale)
       }
@@ -334,7 +419,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         )
         debugText(
           debugStateRef.current,
-          `${audio.songState.toUpperCase()} · Takt ${audio.barIndex + 1} · Phrase ${Math.round(audio.phraseProgress * 100)}%`
+          `${audio.songState.toUpperCase()} · Takt ${audio.barIndex + 1} · Phrase ${Math.round(audio.phraseProgress * 100)}% · ${coverStatusRef.current}`
         )
         debugText(debugOffsetRef.current, `${offsetNow > 0 ? '+' : ''}${offsetNow} ms`)
         const leds: Record<string, boolean> = {
@@ -362,6 +447,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       }
       lastTrackKey = trackNow
 
+      const coverKey = (live.coverUrl ?? '') + '|' + trackNow
+      if (coverKey !== lastCoverKeyRef.current) {
+        lastCoverKeyRef.current = coverKey
+        loadCoverIntoCanvas(live.coverUrl, trackNow)
+      }
+
       const mode = st.visualMode ?? 'auto'
       let desired: string | null = null
       if (mode === 'fractal') desired = fractalKeyForSong(trackNow)
@@ -387,6 +478,9 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
           macroEnergy: audio.macroEnergy,
           songState: audio.songState
         }).active
+      } else if (mode !== 'off') {
+        // Alle übrigen Modi sind direkte Szenen-Schlüssel (13er-Sammlung).
+        desired = mode
       }
 
       if (desired && desired !== (transition ? transition.toKey : sceneKeys[activeSlot])) {
@@ -429,7 +523,10 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         formation: st.visualFormation ?? 'stage',
         figures: mergeFigures(live.customFigures, clampMaxFigures(st.visualMaxFigures)),
         maxFigures: clampMaxFigures(st.visualMaxFigures),
-        viewport: { width: cssW, height: cssH }
+        viewport: { width: cssW, height: cssH },
+        typoText: live.lyricText ?? '',
+        trackLabel: live.trackLabel ?? '',
+        drosteDirection: st.visualDrosteDirection ?? 'in'
       }
 
       for (let i = 0; i < 2; i += 1) {
@@ -438,6 +535,50 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         if (i !== activeSlot && (!transition || transition.toSlot !== i)) continue
         scene.update(dt, sceneAudio, fx)
         scene.render()
+      }
+
+      // Zusatz-Layer nur auf der aktiven Szene: Typo-Echo + Halftone-Post
+      // (beide unter dem Lyrics-Scrim der Karaoke-Ebene, Deckkraft gedeckelt).
+      {
+        const typoCanvasEl = typoCanvasRefs.current[activeSlot]
+        if (typoCanvasEl) {
+          const tctx = typoCanvasEl.getContext('2d')
+          if (tctx) {
+            tctx.setTransform(1, 0, 0, 1, 0, 0)
+            tctx.clearRect(0, 0, typoCanvasEl.width, typoCanvasEl.height)
+            if (st.visualTypoEchoEnabled && sceneKeys[activeSlot] !== 'typo-echo') {
+              const wantWord = extractTypoWord(fx.typoText ?? '', fx.trackLabel ?? '')
+              const tstate = typoOverlayStateRef.current
+              if (wantWord !== tstate.word) {
+                tstate.word = wantWord
+                tstate.fade = 0
+              }
+              tstate.fade = expApproach(tstate.fade, 1, dt, 0.18)
+              tctx.scale(typoCanvasEl.width / Math.max(1, cssW), typoCanvasEl.height / Math.max(1, cssH))
+              drawTypoEcho(tctx, cssW, cssH, tstate.word, tstate.fade, sceneAudio, fx, clampTypoEchoOpacity(st.visualTypoEchoOpacity))
+            }
+          }
+        }
+        const htCanvasEl = halftoneCanvasRefs.current[activeSlot]
+        if (htCanvasEl) {
+          const hctx = htCanvasEl.getContext('2d')
+          if (hctx) {
+            hctx.setTransform(1, 0, 0, 1, 0, 0)
+            hctx.clearRect(0, 0, htCanvasEl.width, htCanvasEl.height)
+            if (st.visualHalftonePostEnabled) {
+              const bgCanvasEl = bgHostRefs.current[activeSlot]?.querySelector('canvas') as HTMLCanvasElement | null
+              const source = bgCanvasEl && bgCanvasEl.width > 0 ? bgCanvasEl : coverCanvasRef.current
+              if (source) {
+                hctx.scale(htCanvasEl.width / Math.max(1, cssW), htCanvasEl.height / Math.max(1, cssH))
+                drawHalftonePost(hctx, source, cssW, cssH, clampHalftoneStrength(st.visualHalftoneStrength), [
+                  fx.palette.primary,
+                  fx.palette.accent,
+                  fx.palette.secondary
+                ])
+              }
+            }
+          }
+        }
       }
     }
     raf = window.requestAnimationFrame(tick)
@@ -490,6 +631,20 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
               animatedRefs.current[slot] = el
             }}
             className="sp-visual-animated-layer"
+          />
+          <canvas
+            ref={(el) => {
+              typoCanvasRefs.current[slot] = el
+            }}
+            className="sp-visual-overlay-canvas"
+            aria-hidden
+          />
+          <canvas
+            ref={(el) => {
+              halftoneCanvasRefs.current[slot] = el
+            }}
+            className="sp-visual-overlay-canvas"
+            aria-hidden
           />
         </div>
       ))}

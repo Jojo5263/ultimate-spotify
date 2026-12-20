@@ -102,6 +102,8 @@ export type AudioState = BandFeatures & {
   inputPeak: number
   inputClipped: boolean
   sampleRate: number
+  /** Geglättete 24-Band-Spektrum-Hüllkurven (Terrain/Rutt-Etra). */
+  spectrum: number[]
   /** Aktuell wird ein Ton gehalten (irgendeines der Sustain-Bänder). */
   isHolding: boolean
   /** Haltende Energie pro Band 0..1. */
@@ -212,6 +214,30 @@ export function bandsToFeatures(bands: number[] | undefined | null, rms?: number
     energy: rawRms !== null ? clamp01(rawRms * 2) : clamp01(mean),
     rms: rawRms ?? mean * 0.5
   }
+}
+
+/**
+ * Synthetisches 24-Band-Spektrum aus den aggregierten Hüllkurven –
+ * nur für den Ambient-/Demo-Fallback, wenn keine echten Bänder
+ * ankommen (envBands bleiben sonst 0). Deterministische Gauß-Formen.
+ */
+export function syntheticSpectrum(env: BandFeatures): number[] {
+  const out: number[] = []
+  for (let i = 0; i < 24; i += 1) {
+    const gauss = (center: number, width: number, amp: number): number => {
+      const d = i - center
+      return amp * Math.exp(-(d * d) / (2 * width * width))
+    }
+    out.push(
+      clamp01(
+        gauss(2, 3, env.sub) +
+          gauss(8, 4, env.bass) +
+          gauss(14, 4, env.mid) +
+          gauss(21, 3, env.high)
+      )
+    )
+  }
+  return out
 }
 
 export function emptyFeatures(): BandFeatures {
@@ -748,6 +774,7 @@ export class AudioReactiveEngine {
 
   private history: HistoryEntry[] = []
   private env: BandFeatures = emptyFeatures()
+  private envBands: number[] = new Array(24).fill(0)
 
   private lastPushAt = -Infinity
   private liveWeight = 0
@@ -926,6 +953,7 @@ export class AudioReactiveEngine {
   reset(): void {
     this.history = []
     this.env = emptyFeatures()
+    this.envBands.fill(0)
     this.lastPushAt = -Infinity
     // liveWeight bleibt erhalten: kein Ambient-Blip bei jedem Songwechsel.
     this.prevRaw = null
@@ -1034,7 +1062,18 @@ export class AudioReactiveEngine {
     meta?: FrameMeta
   ): void {
     const features = bandsToFeatures(bands, rms)
+    const bandsDtMs = Number.isFinite(this.lastPushAt)
+      ? Math.max(0, Math.min(100, nowMs - this.lastPushAt))
+      : 25
     this.lastPushAt = nowMs
+    if (bands && bands.length > 0) {
+      for (let i = 0; i < 24; i += 1) {
+        const targetBand = clamp01(bands[i] ?? 0)
+        const currentBand = this.envBands[i] ?? 0
+        const tauBand = targetBand > currentBand ? this.attackSec : this.releaseSec
+        this.envBands[i] = expApproach(currentBand, targetBand, bandsDtMs / 1000, tauBand)
+      }
+    }
     this.lastInputRms = features.rms
     if (meta) {
       if (typeof meta.sampleRate === 'number' && Number.isFinite(meta.sampleRate) && meta.sampleRate > 0) {
@@ -1684,6 +1723,7 @@ export class AudioReactiveEngine {
       flowX: this.flowX,
       flowY: this.flowY,
       heroActive,
+      spectrum: this.envBands.some((v) => v > 0.002) ? [...this.envBands] : syntheticSpectrum(this.env),
       inputRms: this.lastInputRms,
       inputPeak: this.lastInputPeak,
       inputClipped: this.lastInputClipped,

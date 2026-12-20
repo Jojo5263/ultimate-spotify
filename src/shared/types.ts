@@ -72,7 +72,27 @@ export type BridgeState = {
 export type KaraokeMode = 'precise' | 'line'
 
 /** Modus der musiksynchronen Karaoke-Visuals (Fraktale/Figuren/Mix/Auto-Regie). */
-export type VisualMode = 'off' | 'fractal' | 'figures' | 'mix' | 'illuminati' | 'mlg' | 'auto'
+export type VisualMode =
+  | 'off'
+  | 'fractal'
+  | 'figures'
+  | 'mix'
+  | 'illuminati'
+  | 'mlg'
+  | 'moire-interference'
+  | 'droste-cover-zoom'
+  | 'gravitational-lens'
+  | 'liquid-chrome-metaballs'
+  | 'rorschach-ink'
+  | 'gray-scott-rd'
+  | 'xy-oscilloscope'
+  | 'rutt-etra-relief'
+  | 'halftone-popart'
+  | 'slit-scan'
+  | 'cover-tile-wave'
+  | 'fft-terrain-flyover'
+  | 'typo-echo'
+  | 'auto'
 
 /** Aufstellung der Figuren im Karaoke-Bild. */
 export type VisualFormation =
@@ -159,6 +179,16 @@ export type Settings = {
   visualMode?: VisualMode
   /** Für den Auto-Modus aktivierte Szenen-Schlüssel (undefined/leer = alle). Mindestens eine bleibt aktiv. */
   visualAutoScenes?: string[]
+  /** Typo-Echo-Overlay über dunklen Szenen einblenden. */
+  visualTypoEchoEnabled?: boolean
+  /** Deckkraft des Typo-Echo-Overlays 0..1. */
+  visualTypoEchoOpacity?: number
+  /** Halftone-Post-Pass über internen Visuals/Cover einblenden. */
+  visualHalftonePostEnabled?: boolean
+  /** Stärke des Halftone-Post-Passes 0..1. */
+  visualHalftoneStrength?: number
+  /** Droste-Zoom-Richtung: 'in' = hineinzoomen, 'out' = herauszoomen. */
+  visualDrosteDirection?: 'in' | 'out'
   /** Aufstellung der Figuren (Bühne, Orbit, Schwerelos, Spiegel-Duo). */
   visualFormation?: VisualFormation
   /** Reaktionsstärke der Visuals (0..1.5, 1 = normal). */

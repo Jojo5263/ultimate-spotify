@@ -117,6 +117,16 @@ export function clampBandGain(value: number | undefined): number {
   return clampNumber(value, 0, 2, 1)
 }
 
+/** Deckkraft des Typo-Echo-Overlays 0..1 (Standard 0.35). */
+export function clampTypoEchoOpacity(value: number | undefined): number {
+  return clampNumber(value, 0, 1, 0.35)
+}
+
+/** Stärke des Halftone-Post-Passes 0..1 (Standard 0.5). */
+export function clampHalftoneStrength(value: number | undefined): number {
+  return clampNumber(value, 0, 1, 0.5)
+}
+
 /** Festes Tempo: 0 = Auto, sonst 60–180 BPM geklemmt (UI-Slider: 80–160). */
 export function clampFixedBpm(value: number | undefined): number {
   if (value === undefined || Number.isNaN(value) || value <= 0) return 0

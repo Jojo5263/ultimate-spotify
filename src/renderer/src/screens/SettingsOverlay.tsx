@@ -18,12 +18,42 @@ import {
   clampVisualPunch,
   clampVisualSensitivity,
   clampVisualSpeed,
-  clampMaxFigures
+  clampHalftoneStrength,
+  clampMaxFigures,
+  clampTypoEchoOpacity
 } from '../visuals/config'
 import { PRESET_PALETTES } from '../visuals/palette'
 import { subscribeVisualFrames } from '../visuals/visualFrameFeed'
-import { AUTO_SCENES, resolveAutoPool } from '../visuals/autoDirector'
+import { AUTO_SCENES, SCENE_CATEGORIES, resolveAutoPool } from '../visuals/autoDirector'
 import { sceneDisplayName } from '../visuals/scenes'
+
+const SCENE_CATEGORY_LABELS: Record<string, string> = {
+  fractal: 'Fraktal',
+  figures: 'Figuren',
+  mix: 'Mix',
+  illuminati: 'Illuminati',
+  mlg: 'MLG',
+  hypnotic: 'Hypnotisch',
+  organic: 'Organisch & flüssig',
+  analog: 'Analog & Pop-Art',
+  'cover-media': 'Cover & Medien',
+  'generative-world': 'Generative Welt',
+  typo: 'Typo'
+}
+
+const SCENE_CATEGORY_ORDER = [
+  'fractal',
+  'figures',
+  'mix',
+  'illuminati',
+  'mlg',
+  'hypnotic',
+  'organic',
+  'analog',
+  'cover-media',
+  'generative-world',
+  'typo'
+]
 
 /**
  * Zeigt transparent, ob die Karaoke-Visuals gerade echtes Live-Audio
@@ -181,7 +211,12 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
         visualHoldScale: clampVisualHoldScale(draft.visualHoldScale),
         visualPresetPalette: draft.visualPresetPalette ?? 'neon',
         visualFigureSet: draft.visualFigureSet ?? '',
-        visualAutoScenes: resolveAutoPool(draft.visualAutoScenes)
+        visualAutoScenes: resolveAutoPool(draft.visualAutoScenes),
+        visualTypoEchoEnabled: draft.visualTypoEchoEnabled === true,
+        visualTypoEchoOpacity: clampTypoEchoOpacity(draft.visualTypoEchoOpacity),
+        visualHalftonePostEnabled: draft.visualHalftonePostEnabled === true,
+        visualHalftoneStrength: clampHalftoneStrength(draft.visualHalftoneStrength),
+        visualDrosteDirection: draft.visualDrosteDirection === 'out' ? 'out' : 'in'
       })
       if ((next.displayId ?? null) !== (settings.displayId ?? null)) {
         await window.partyfy.setWindowMode({ displayId: next.displayId })
@@ -409,34 +444,122 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             </div>
             <div style={{ marginTop: 10 }}>
               <label>Auto-Szenen</label>
-              <div className="sp-mode-toggle" role="group" aria-label="Auto-Szenen aktivieren" style={{ marginTop: 6 }}>
-                {AUTO_SCENES.map((key) => {
-                  const enabled = resolveAutoPool(draft.visualAutoScenes).includes(key)
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      aria-pressed={enabled}
-                      className={enabled ? 'is-active' : ''}
-                      onClick={() => {
-                        const next = new Set(resolveAutoPool(draft.visualAutoScenes))
-                        if (enabled) next.delete(key)
-                        else next.add(key)
-                        if (next.size === 0) return
-                        update('visualAutoScenes', AUTO_SCENES.filter((k) => next.has(k)))
-                      }}
-                    >
-                      {sceneDisplayName(key)}
-                    </button>
-                  )
-                })}
-              </div>
+              {SCENE_CATEGORY_ORDER.map((cat) => {
+                const keys = AUTO_SCENES.filter((k) => SCENE_CATEGORIES[k] === cat)
+                if (keys.length === 0) return null
+                return (
+                  <div key={cat}>
+                    <div className="sp-field-hint">
+                      <b>{SCENE_CATEGORY_LABELS[cat] ?? cat}</b>
+                    </div>
+                    <div className="sp-mode-toggle" role="group" aria-label={'Szenen: ' + (SCENE_CATEGORY_LABELS[cat] ?? cat)} style={{ marginTop: 4, marginBottom: 8 }}>
+                      {keys.map((key) => {
+                        const enabled = resolveAutoPool(draft.visualAutoScenes).includes(key)
+                        const isMode = (draft.visualMode ?? 'auto') === key
+                        return (
+                          <span key={key} style={{ display: 'inline-flex', gap: 4 }}>
+                            <button
+                              type="button"
+                              aria-pressed={isMode}
+                              className={isMode ? 'is-active' : ''}
+                              title="Als Einzelscreen anzeigen"
+                              onClick={() => update('visualMode', key as VisualMode)}
+                            >
+                              {sceneDisplayName(key)}
+                              {isMode ? ' ●' : ''}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={enabled}
+                              className={enabled ? 'is-active' : ''}
+                              title="Im Auto-Modus rotieren"
+                              onClick={() => {
+                                const next = new Set(resolveAutoPool(draft.visualAutoScenes))
+                                if (enabled) next.delete(key)
+                                else next.add(key)
+                                if (next.size === 0) return
+                                update('visualAutoScenes', AUTO_SCENES.filter((k) => next.has(k)))
+                              }}
+                            >
+                              {enabled ? 'Auto ✓' : 'Auto ○'}
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })}
               <div className="sp-field-hint">
                 Nur für den Auto-Modus: welche Szenen die Regie durchrotieren darf. Mindestens eine bleibt aktiv;
                 Einzelscreen-Modi (z. B. MLG) sind davon unabhängig.
               </div>
             </div>
 
+            <div style={{ marginTop: 10 }}>
+              <label>Zusatz-Layer</label>
+              <div className="sp-mode-toggle" role="group" aria-label="Zusatz-Layer" style={{ marginTop: 6 }}>
+                <button
+                  type="button"
+                  aria-pressed={draft.visualTypoEchoEnabled === true}
+                  className={draft.visualTypoEchoEnabled ? 'is-active' : ''}
+                  onClick={() => update('visualTypoEchoEnabled', draft.visualTypoEchoEnabled !== true)}
+                >
+                  Typo-Echo
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={draft.visualHalftonePostEnabled === true}
+                  className={draft.visualHalftonePostEnabled ? 'is-active' : ''}
+                  onClick={() => update('visualHalftonePostEnabled', draft.visualHalftonePostEnabled !== true)}
+                >
+                  Halftone Post-Pass
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={(draft.visualDrosteDirection ?? 'in') === 'in'}
+                  className={(draft.visualDrosteDirection ?? 'in') === 'in' ? 'is-active' : ''}
+                  onClick={() => update('visualDrosteDirection', 'in')}
+                >
+                  Droste: hinein
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={(draft.visualDrosteDirection ?? 'in') === 'out'}
+                  className={(draft.visualDrosteDirection ?? 'in') === 'out' ? 'is-active' : ''}
+                  onClick={() => update('visualDrosteDirection', 'out')}
+                >
+                  Droste: hinaus
+                </button>
+              </div>
+              <label style={{ marginTop: 8 }}>
+                Typo-Deckkraft · {Math.round((draft.visualTypoEchoOpacity ?? 0.35) * 100)}%
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={draft.visualTypoEchoOpacity ?? 0.35}
+                disabled={draft.visualTypoEchoEnabled !== true}
+                onChange={(e) => update('visualTypoEchoOpacity', Number(e.target.value))}
+              />
+              <label style={{ marginTop: 8 }}>
+                Halftone-Stärke · {Math.round((draft.visualHalftoneStrength ?? 0.5) * 100)}%
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={draft.visualHalftoneStrength ?? 0.5}
+                disabled={draft.visualHalftonePostEnabled !== true}
+                onChange={(e) => update('visualHalftoneStrength', Number(e.target.value))}
+              />
+              <div className="sp-field-hint">
+                Halftone wirkt auf interne Visuals &amp; Cover, nicht auf Video-Szenen (z. B. MLG).
+              </div>
+            </div>
             <div style={{ marginTop: 10 }}>
               <label>Stil-Profil</label>
               <div className="sp-mode-toggle" role="radiogroup" aria-label="Stil-Profil">
