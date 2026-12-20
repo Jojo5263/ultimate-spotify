@@ -1,0 +1,9 @@
+{
+  "masterSink": "UltimateMaster",
+  "outputs": {
+    "alsa_output.BEISPIEL-Geraet": {
+      "enabled": true,
+      "latencyMs": 0
+    }
+  }
+}

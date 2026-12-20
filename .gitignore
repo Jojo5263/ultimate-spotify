@@ -1,7 +1,28 @@
 node_modules/
 out/
 dist/
+coverage/
 *.log
 .DS_Store
+
+# --- Secrets & machine-local state: niemals committen ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials/
+
+# App-Laufzeitdateien (liegen normal im Electron-userData-Verzeichnis,
+# können aber versehentlich im Repo landen)
+settings.json
+lyrics-cache.json
+host-pin.json
+play-history.json
+
+# Audio-Hub: Geräte-IDs (PipeWire-Sinknamen) sind maschinenspezifisch
 hub.config.json
 .hub-state.json
+
+# Audio-Captures aus Entwicklung/Debug
+*.f32
