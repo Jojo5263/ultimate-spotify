@@ -41,7 +41,7 @@
       "out/**",
       "package.json"
     ],
-    "artifactName": "UltimateSpotify-${version}-${os}-${target}-${arch}.${ext}",
+    "artifactName": "UltimateSpotify-${version}-${os}-${arch}.${ext}",
     "generateUpdatesFilesForAllChannels": false,
     "linux": {
       "target": [
@@ -80,7 +80,11 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Ultimate Spotify",
-      "uninstallDisplayName": "Ultimate Spotify"
+      "uninstallDisplayName": "Ultimate Spotify",
+      "artifactName": "UltimateSpotify-${version}-windows-setup-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "UltimateSpotify-${version}-windows-portable-${arch}.${ext}"
     }
   },
   "devDependencies": {
