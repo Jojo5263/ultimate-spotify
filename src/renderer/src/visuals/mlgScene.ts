@@ -12,10 +12,19 @@ import type { SceneContext, SceneFx, VisualScene } from './scenes'
  * Hat → feiner Jitter, Drop → Zoom-Slam + Helligkeitsblitz,
  * manche Segmente laufen gespiegelt (Killcam-Mirror wie im Video).
  * Gentle/Reduced-Motion: kein Spiegeln/Invertieren, Video pausiert
- * bei Reduced Motion (dafür gezeichneter MLG-Fallback). Solange das
+ * bei Reduced Motion (dafür gezeichneter MLG-Fallback). Bei jedem
+ * Eintritt in die Stage startet das Video an einer zufälligen Stelle. Solange das
  * Video lädt (oder in Node-Tests), zeichnet die Szene einen eigenen
  * MLG-Fallback (Gradient, Blasen, MLG-Schriftzug) auf das Canvas.
  */
+
+/** Zufälliger Startpunkt fürs Video (mit Abstand zum Loop-Ende). */
+export function randomStartOffset(duration: number, rand: () => number = Math.random): number {
+  if (!Number.isFinite(duration) || duration <= 0) return 0
+  const span = Math.max(0, duration - 1.5)
+  const offset = rand() * span
+  return Math.min(Math.max(0, offset), Math.max(0, duration - 0.25))
+}
 
 function hash01(n: number): number {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123
@@ -41,6 +50,8 @@ export class MlgScene implements VisualScene {
   chaosFlash = 0
   /** Aktuelles Segment gespiegelt? (Killcam-Mirror-Chaos) */
   chaosFlip = false
+  /** Zufälliger Video-Startpunkt dieses Szenen-Eintritts (s). */
+  startOffset: number | null = null
   private lastFx: SceneFx | null = null
   private lastAudio: AudioState | null = null
 
@@ -73,6 +84,19 @@ export class MlgScene implements VisualScene {
         video.setAttribute('aria-hidden', 'true')
         this.animatedLayer.appendChild(video)
         this.video = video
+        // Bei jedem Eintritt in die Stage an zufälliger Stelle starten.
+        const applyRandomStart = (): void => {
+          if (this.video !== video) return
+          const offset = randomStartOffset(video.duration)
+          this.startOffset = offset
+          try {
+            video.currentTime = offset
+          } catch {
+            // Metadaten noch nicht bereit – der Listener unten greift dann.
+          }
+        }
+        if (video.readyState >= 1) applyRandomStart()
+        else video.addEventListener('loadedmetadata', applyRandomStart, { once: true })
         void video.play().catch(() => {})
       })
       .catch(() => {})

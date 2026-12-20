@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { AutoDirector, AUTO_SCENES, resolveAutoPool } from '../src/renderer/src/visuals/autoDirector.ts'
 import { IlluminatiScene } from '../src/renderer/src/visuals/illuminatiScene.ts'
-import { MlgScene } from '../src/renderer/src/visuals/mlgScene.ts'
+import { MlgScene, randomStartOffset } from '../src/renderer/src/visuals/mlgScene.ts'
 import { QualityScaler } from '../src/renderer/src/visuals/quality.ts'
 
 describe('AutoDirector', () => {
@@ -159,6 +159,18 @@ describe('Illuminati- und MLG-Szene (separat)', () => {
     const calls = fakeSceneRender(scene)
     assert.ok(calls > 40, `Render-Aufrufe zu wenige: ${calls}`)
     assert.ok(scene.dropSlam > 0.5, `Drop-Slam nicht aktiv: ${scene.dropSlam}`)
+  })
+
+  test('MLG: zufälliger Video-Startpunkt bei jedem Szenen-Eintritt', () => {
+    assert.equal(randomStartOffset(30, () => 0), 0)
+    assert.equal(randomStartOffset(30, () => 1), 28.5)
+    assert.equal(randomStartOffset(30, () => 0.5), 14.25)
+    assert.equal(randomStartOffset(NaN), 0)
+    assert.equal(randomStartOffset(0), 0)
+    for (const r of [0.13, 0.42, 0.97]) {
+      const v = randomStartOffset(29.96, () => r)
+      assert.ok(v >= 0 && v < 29.96, `Offset außerhalb: ${v}`)
+    }
   })
 
   test('MLG: Spiegel-Chaos nur ohne Gentle/Reduced-Motion', () => {
