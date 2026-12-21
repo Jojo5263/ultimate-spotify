@@ -221,6 +221,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
     let pushedSeq = 0
     let lastPushAtPerf = -Infinity
+    let lastFrameSourceLabel = ''
     const debugText = (el: HTMLElement | null, text: string): void => {
       if (el && el.textContent !== text) el.textContent = text
     }
@@ -387,6 +388,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       const incoming = readLatestVisualFrame()
       if (incoming && incoming.seq !== pushedSeq) {
         pushedSeq = incoming.seq
+        lastFrameSourceLabel =
+          incoming.source === 'wasapi-loopback'
+            ? 'WASAPI'
+            : incoming.source === 'pipewire'
+              ? 'PIPEWIRE'
+              : ''
         const at = frameCapturePerfTime(
           { captureTsMs: incoming.captureTsMs },
           incoming.receivedAtPerf,
@@ -425,7 +432,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
       if (live.settings.visualSyncDebug) {
         const offsetNow = clampVisualOffsetMs(live.settings.visualOffsetMs)
-        debugText(debugSourceRef.current, audio.source === 'live' ? 'LIVE' : 'FALLBACK')
+        debugText(
+          debugSourceRef.current,
+          audio.source === 'live'
+            ? `LIVE${lastFrameSourceLabel ? ` · ${lastFrameSourceLabel}` : ''}`
+            : 'FALLBACK'
+        )
         debugSourceRef.current?.classList.toggle('is-live', audio.source === 'live')
         debugText(debugRateRef.current, `${audio.sampleRate} Hz`)
         debugText(

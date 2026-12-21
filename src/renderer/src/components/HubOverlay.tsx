@@ -96,6 +96,7 @@ function OutputRow({
 export function HubOverlay({ status, onClose, onStart, onStop, onToggle, onDelay, onDefault }: Props): React.JSX.Element {
   const running = Boolean(status?.running)
   const isDefault = Boolean(status && status.defaultSink === status.masterSink)
+  const unsupported = status?.supported === false
 
   return (
     <motion.div
@@ -133,14 +134,19 @@ export function HubOverlay({ status, onClose, onStart, onStop, onToggle, onDelay
         <div className="sp-hub-master">
           <span className={`sp-karaoke-playstate${running ? '' : ' is-paused'}`}>
             <span className="sp-karaoke-dot" />
-            {status == null ? 'Lade…' : running ? 'Läuft' : 'Gestoppt'}
+            {status == null ? 'Lade…' : unsupported ? 'Nicht unterstützt' : running ? 'Läuft' : 'Gestoppt'}
           </span>
           {running ? (
             <button type="button" className="sp-btn sp-btn--ghost" onClick={onStop}>
               <IconPause width={16} height={16} /> Hub stoppen
             </button>
           ) : (
-            <button type="button" className="sp-btn sp-hub-start" onClick={onStart} disabled={!status}>
+            <button
+              type="button"
+              className="sp-btn sp-hub-start"
+              onClick={onStart}
+              disabled={!status || unsupported}
+            >
               <IconPlay width={16} height={16} /> Hub starten
             </button>
           )}
@@ -148,20 +154,29 @@ export function HubOverlay({ status, onClose, onStart, onStop, onToggle, onDelay
             type="button"
             className="sp-btn sp-btn--ghost"
             onClick={() => onDefault(!isDefault)}
-            disabled={!status}
+            disabled={!status || unsupported}
             title="Leitet den System-Standardausgang (Soloist/Spotify) durch den Hub-Master"
           >
             {isDefault ? 'Standard-Ausgang: Hub-Master (an)' : 'Als Standard-Ausgang nutzen'}
           </button>
         </div>
 
-        <p className="sp-hub-hint">
-          Der langsamste Ausgang (meist Bluetooth) gibt das Tempo vor – alle anderen werden automatisch um die
-          Differenz verzögert. Stelle die Latenz pro Gerät ein (Bluetooth typisch 150–300 ms).
-        </p>
+        {unsupported ? (
+          <p className="sp-hub-hint">
+            {status?.unsupportedReason ??
+              'Der Audio-Hub braucht PipeWire/PulseAudio und ist nur unter Linux verfügbar.'}
+          </p>
+        ) : (
+          <p className="sp-hub-hint">
+            Der langsamste Ausgang (meist Bluetooth) gibt das Tempo vor – alle anderen werden automatisch um die
+            Differenz verzögert. Stelle die Latenz pro Gerät ein (Bluetooth typisch 150–300 ms).
+          </p>
+        )}
 
         {!status ? (
           <p className="sp-hub-empty">Ausgänge werden geladen …</p>
+        ) : unsupported ? (
+          <p className="sp-hub-empty">Kein Audio-Hub auf dieser Plattform – Soloist/Spotify spielt direkt über das Standard-Ausgabegerät.</p>
         ) : status.outputs.length === 0 ? (
           <p className="sp-hub-empty">Keine Audio-Ausgänge gefunden.</p>
         ) : (

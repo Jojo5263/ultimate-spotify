@@ -12,6 +12,9 @@ export interface HubStatus {
   masterPresent: boolean
   defaultSink: string | null
   outputs: HubOutputInfo[]
+  /** false auf Nicht-Linux-Plattformen (kein PipeWire) – dann ist `unsupportedReason` gesetzt. */
+  supported?: boolean
+  unsupportedReason?: string
 }
 
 export interface HubLoopbackInfo {
@@ -28,6 +31,8 @@ export interface HubSinkInfo {
 }
 
 export interface HubDoctorInfo {
+  supported?: boolean
+  unsupportedReason?: string
   pipewire: string
   sinks: HubSinkInfo[]
   sources: HubSinkInfo[]
@@ -48,4 +53,8 @@ export interface HubController {
 export declare function createHubController(options: {
   configPath: string
   statePath: string
+  /** Default: `process.platform`. Nicht-Linux → alle Methoden sind No-ops mit `supported: false`. */
+  platform?: string
 }): HubController
+
+export declare const HUB_UNSUPPORTED_REASON: string

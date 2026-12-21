@@ -40,6 +40,14 @@ export function Pairing({ deviceName, soloistUrl, onOpenHowTo }: Props): React.J
           </div>
         </div>
 
+        {window.partyfy?.platform === 'win32' ? (
+          <p className="sp-center-lead">
+            Windows: Soloist wird über die Einstellungen (F1) eingerichtet (offizieller Build unter{' '}
+            <b>%LOCALAPPDATA%\soloist</b>, 90 Tage gültig) – oder eine WSL2-/Remote-Instanz per{' '}
+            <b>ws://&lt;host&gt;:9090</b> in F1 verbinden.
+          </p>
+        ) : null}
+
         <div className="sp-connect-pill">
           <span className="sp-connecting-dot" />
           Warte auf Wiedergabe …

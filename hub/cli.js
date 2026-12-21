@@ -9,15 +9,37 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHubController } from './controller.js'
 
-const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
-const stateHome = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state')
+function hubPaths() {
+  if (process.platform === 'win32') {
+    const base = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+    return {
+      configPath: join(base, 'ultimate-spotify', 'hub.config.json'),
+      statePath: join(base, 'ultimate-spotify', '.hub-state.json')
+    }
+  }
+  if (process.platform === 'darwin') {
+    const base = join(homedir(), 'Library', 'Application Support', 'ultimate-spotify')
+    return {
+      configPath: join(base, 'hub.config.json'),
+      statePath: join(base, '.hub-state.json')
+    }
+  }
+  const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
+  const stateHome = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state')
+  return {
+    configPath: join(configHome, 'ultimate-spotify', 'hub.config.json'),
+    statePath: join(stateHome, 'ultimate-spotify', '.hub-state.json')
+  }
+}
 
-const hub = createHubController({
-  configPath: join(configHome, 'ultimate-spotify', 'hub.config.json'),
-  statePath: join(stateHome, 'ultimate-spotify', '.hub-state.json')
-})
+const hub = createHubController(hubPaths())
 
 function printStatus(status) {
+  if (status.supported === false) {
+    console.log(`Hub: NOT SUPPORTED on this platform (${process.platform})`)
+    console.log(status.unsupportedReason ?? 'Audio hub is Linux/PipeWire only.')
+    return
+  }
   console.log(status.running ? 'Hub: RUNNING' : 'Hub: stopped')
   console.log(`Master sink: ${status.masterSink}${status.masterPresent ? ' (present)' : ' (absent)'}`)
   console.log(`Default sink: ${status.defaultSink}`)
@@ -33,6 +55,12 @@ function printStatus(status) {
 
 async function cmdDoctor() {
   const info = await hub.doctor()
+  if (info.supported === false) {
+    console.log(`Hub: NOT SUPPORTED on this platform (${process.platform})`)
+    console.log(info.unsupportedReason ?? 'Audio hub is Linux/PipeWire only.')
+    console.log(`PipeWire: ${info.pipewire}`)
+    return
+  }
   console.log(`PipeWire: ${info.pipewire}`)
   console.log(`\nSinks (${info.sinks.length}):`)
   for (const s of info.sinks) console.log(`  ${s.index}\t${s.name}\t${s.state}`)
@@ -53,6 +81,12 @@ async function main() {
     case 'doctor':
       return cmdDoctor()
     case 'start': {
+      const preStatus = await hub.getStatus()
+      if (preStatus.supported === false) {
+        console.log(`Hub: NOT SUPPORTED on this platform (${process.platform})`)
+        console.log(preStatus.unsupportedReason ?? 'Audio hub is Linux/PipeWire only.')
+        return
+      }
       const { loopbacks } = await hub.start()
       console.log('Master sink ready. Fanned out to:')
       for (const lb of loopbacks) {
@@ -103,7 +137,10 @@ Usage:
 
 Notes:
 - Config/state live in $XDG_CONFIG_HOME/ultimate-spotify/ and
-  $XDG_STATE_HOME/ultimate-spotify/ (machine-local, gitignored).
+  $XDG_STATE_HOME/ultimate-spotify/ on Linux, under %LOCALAPPDATA%\\ultimate-spotify/
+  on Windows (machine-local, gitignored).
+- The audio hub is Linux-only: on Windows/macOS every command reports
+  NOT SUPPORTED instead of calling pactl/pw-loopback.
 - The Electron app uses its userData dir for the same files.`)
   }
 }

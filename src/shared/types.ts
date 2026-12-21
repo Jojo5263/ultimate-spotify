@@ -158,6 +158,8 @@ export type VisualizerFrame = {
   captureTsMs?: number
   /** Wall-Clock (Date.now) beim Senden. */
   sentAtMs?: number
+  /** Capture-Quelle: PipeWire/Pulse-Monitor (Linux) oder WASAPI-Loopback (Windows). */
+  source?: 'pipewire' | 'wasapi-loopback'
 }
 
 export type Settings = {
@@ -410,9 +412,15 @@ export type HubStatus = {
   masterPresent: boolean
   defaultSink: string | null
   outputs: HubOutputInfo[]
+  /** false auf Windows/macOS: PipeWire-Hub dort nicht verfügbar (nur Linux). */
+  supported?: boolean
+  /** Grund, wenn `supported === false` – wird in der UI angezeigt. */
+  unsupportedReason?: string
 }
 
 export type PartyfyApi = {
+  /** `process.platform` des Main-Prozesses ('linux' | 'darwin' | 'win32' | …). */
+  platform: string
   getState: () => Promise<BridgeState>
   getFlags: () => Promise<RuntimeFlags>
   onState: (cb: (state: BridgeState) => void) => () => void
@@ -431,8 +439,8 @@ export type PartyfyApi = {
   clearPinnedLyrics: (trackId: string) => Promise<boolean>
   getLyricsOffsetMs: (trackId: string) => Promise<number>
   setLyricsOffsetMs: (trackId: string, offsetMs: number) => Promise<number>
-  getSoloistKeyStatus: () => Promise<{ configured: boolean }>
-  setSoloistKey: (key: string) => Promise<{ configured: boolean }>
+  getSoloistKeyStatus: () => Promise<{ configured: boolean; path: string }>
+  setSoloistKey: (key: string) => Promise<{ configured: boolean; path: string }>
   restartSoloist: () => Promise<{ ok: boolean; error?: string }>
   getHubStatus: () => Promise<HubStatus>
   hubStart: () => Promise<HubStatus>
@@ -442,6 +450,8 @@ export type PartyfyApi = {
   hubSetDefault: (on: boolean) => Promise<HubStatus>
   onHubChanged: (cb: (status: HubStatus) => void) => () => void
   onVisualizerLevels: (cb: (levels: number[]) => void) => () => void
+  /** Windows: PCM-Chunks (Float32 mono @22050 Hz) aus dem WASAPI-Loopback an den Main-Prozess senden. */
+  sendVisualizerPcm: (data: Uint8Array) => void
   onVisualizerFrame: (cb: (frame: VisualizerFrame) => void) => () => void
   /** Sofort-Skip ohne Voting (Button-Klick). */
   skipNext: () => Promise<SkipResult>

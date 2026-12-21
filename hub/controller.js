@@ -38,9 +38,31 @@ function ensureParentDir(filePath) {
   mkdirSync(dirname(filePath), { recursive: true })
 }
 
-export function createHubController({ configPath, statePath }) {
+export const HUB_UNSUPPORTED_REASON =
+  'Der Audio-Hub braucht PipeWire/PulseAudio (pactl, pw-loopback) und ist nur unter Linux verfügbar. ' +
+  'Unter Windows/macOS wird Soloist/Spotify direkt ans Standard-Ausgabegerät geroutet – ' +
+  'für synchronen Multi-Output-Betrieb wären Drittanbieter-Treiber (z. B. VB-Cable/VoiceMeeter) nötig.'
+
+export function createHubController({ configPath, statePath, platform = process.platform }) {
   if (!configPath || !statePath) {
     throw new Error('createHubController requires { configPath, statePath }')
+  }
+  // Plattform-Abstraktion: PipeWire (`pactl`/`pw-loopback`) gibt es nur
+  // unter Linux. Auf Windows/macOS liefert jeder Aufruf einen ehrlichen
+  // „nicht unterstützt“-Status, statt Linux-Binaries auszuführen.
+  const supported = platform === 'linux'
+
+  function unsupportedStatus() {
+    const config = loadConfig()
+    return {
+      running: false,
+      masterSink: config.masterSink,
+      masterPresent: false,
+      defaultSink: null,
+      outputs: [],
+      supported: false,
+      unsupportedReason: HUB_UNSUPPORTED_REASON
+    }
   }
 
   function loadConfig() {
@@ -124,6 +146,7 @@ export function createHubController({ configPath, statePath }) {
   }
 
   async function getStatus() {
+    if (!supported) return unsupportedStatus()
     const config = loadConfig()
     const sinks = await listSinks()
     ensureOutputEntries(sinks, config)
@@ -154,6 +177,7 @@ export function createHubController({ configPath, statePath }) {
   }
 
   async function start() {
+    if (!supported) return { loopbacks: [] }
     const config = loadConfig()
     let sinks = await listSinks()
     ensureOutputEntries(sinks, config)
@@ -185,6 +209,7 @@ export function createHubController({ configPath, statePath }) {
   }
 
   async function stop() {
+    if (!supported) return
     const state = loadState()
     if (!state) return
     killLoopbacks(state)
@@ -195,6 +220,7 @@ export function createHubController({ configPath, statePath }) {
   }
 
   async function setEnabled(sink, enabled) {
+    if (!supported) return unsupportedStatus()
     const config = loadConfig()
     const current = config.outputs[sink] ?? { enabled: true, latencyMs: defaultLatencyForSink(sink) }
     config.outputs[sink] = { ...current, enabled: Boolean(enabled) }
@@ -204,6 +230,7 @@ export function createHubController({ configPath, statePath }) {
   }
 
   async function setDelay(sink, ms) {
+    if (!supported) return unsupportedStatus()
     const value = Math.round(Number(ms))
     if (!Number.isFinite(value) || value < 0 || value > 5000) {
       throw new Error('Latency must be between 0 and 5000 ms')
@@ -217,6 +244,7 @@ export function createHubController({ configPath, statePath }) {
   }
 
   async function setDefault(on) {
+    if (!supported) return { defaultSink: null, supported: false, unsupportedReason: HUB_UNSUPPORTED_REASON }
     const config = loadConfig()
     if (on) {
       const state = loadState() ?? {}
@@ -231,6 +259,17 @@ export function createHubController({ configPath, statePath }) {
   }
 
   async function doctor() {
+    if (!supported) {
+      return {
+        supported: false,
+        unsupportedReason: HUB_UNSUPPORTED_REASON,
+        pipewire: 'not applicable (Linux/PipeWire only)',
+        sinks: [],
+        sources: [],
+        defaultSink: null,
+        bluetooth: { available: false, powered: false, controller: null }
+      }
+    }
     const [sinks, sources, defaultSink, bt] = await Promise.all([
       listSinks(),
       listSourcesShort(),

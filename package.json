@@ -69,11 +69,22 @@
       "gatekeeperAssess": false
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true
     },
     "nsis": {
       "oneClick": false,
@@ -102,6 +113,7 @@
   },
   "dependencies": {
     "@fontsource-variable/figtree": "^5.3.1",
+    "electron-updater": "^6.8.11",
     "framer-motion": "^15.0.3",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

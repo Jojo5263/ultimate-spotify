@@ -1,0 +1,84 @@
+name: Windows installer smoke test
+description: >-
+  Installs the NSIS build silently, starts installed + portable builds
+  headlessly in demo mode and verifies screenshots, then uninstalls
+  and checks that the install directory is removed.
+
+inputs:
+  release-dir:
+    description: Directory containing the built Windows artifacts
+    required: false
+    default: release
+
+runs:
+  using: composite
+  steps:
+    - name: Verify update artifacts (latest.yml + blockmap)
+      shell: pwsh
+      run: |
+        $dir = "${{ inputs.release-dir }}"
+        if (-not (Test-Path "$dir/latest.yml")) { throw "latest.yml fehlt in $dir" }
+        $blockmaps = @(Get-ChildItem "$dir/*.exe.blockmap" -ErrorAction SilentlyContinue)
+        if ($blockmaps.Count -lt 1) { throw "Keine .exe.blockmap in $dir" }
+        Get-ChildItem $dir | Select-Object Name, Length
+
+    - name: Silent NSIS install (/S /D=C:\temp\us-test)
+      shell: pwsh
+      run: |
+        $setup = Get-ChildItem "${{ inputs.release-dir }}/*windows-setup*.exe" | Select-Object -First 1
+        if (-not $setup) { throw "Kein windows-setup-Artifact gefunden" }
+        Remove-Item -Recurse -Force "C:\temp\us-test" -ErrorAction SilentlyContinue
+        # Hinweis: /D= muss als letztes Argument stehen und darf nicht gequotet sein.
+        $proc = Start-Process -FilePath $setup.FullName -ArgumentList '/S', '/D=C:\temp\us-test' -Wait -PassThru -NoNewWindow
+        if ($proc.ExitCode -ne 0) { throw "Setup-Exit-Code $($proc.ExitCode) (erwartet 0)" }
+        $exe = "C:\temp\us-test\Ultimate Spotify.exe"
+        if (-not (Test-Path $exe)) { throw "Installierte App fehlt: $exe" }
+        if (-not (Test-Path "C:\temp\us-test\resources")) { throw "resources\ fehlt nach der Installation" }
+        $uninstaller = Get-ChildItem "C:\temp\us-test\Uninstall*.exe" | Select-Object -First 1
+        if (-not $uninstaller) { throw "Uninstaller fehlt nach der Installation" }
+        Write-Host "Install OK: $exe"
+
+    - name: Start installed app (demo + screenshot)
+      shell: pwsh
+      run: |
+        $shot = "C:\temp\us-installed.png"
+        Remove-Item $shot -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath "C:\temp\us-test\Ultimate Spotify.exe" `
+          -ArgumentList '--demo', '--windowed', "--screenshot=$shot", '--screenshot-delay=7000' `
+          -Wait -PassThru -NoNewWindow `
+          -RedirectStandardOutput "C:\temp\us-installed.out.log" `
+          -RedirectStandardError "C:\temp\us-installed.err.log"
+        Get-Content "C:\temp\us-installed.out.log" -ErrorAction SilentlyContinue
+        Get-Content "C:\temp\us-installed.err.log" -ErrorAction SilentlyContinue
+        if ($proc.ExitCode -ne 0) { throw "Installed-App-Exit-Code $($proc.ExitCode) (erwartet 0)" }
+        if (-not (Test-Path $shot) -or (Get-Item $shot).Length -le 0) { throw "Screenshot fehlt/leer: $shot" }
+        Write-Host "Installed-Screenshot OK ($((Get-Item $shot).Length) Bytes)"
+
+    - name: Start portable app (demo + screenshot)
+      shell: pwsh
+      run: |
+        $portable = Get-ChildItem "${{ inputs.release-dir }}/*windows-portable*.exe" | Select-Object -First 1
+        if (-not $portable) { throw "Kein windows-portable-Artifact gefunden" }
+        $shot = "C:\temp\us-portable.png"
+        Remove-Item $shot -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath $portable.FullName `
+          -ArgumentList '--demo', '--windowed', "--screenshot=$shot", '--screenshot-delay=7000' `
+          -Wait -PassThru -NoNewWindow `
+          -RedirectStandardOutput "C:\temp\us-portable.out.log" `
+          -RedirectStandardError "C:\temp\us-portable.err.log"
+        Get-Content "C:\temp\us-portable.out.log" -ErrorAction SilentlyContinue
+        Get-Content "C:\temp\us-portable.err.log" -ErrorAction SilentlyContinue
+        if ($proc.ExitCode -ne 0) { throw "Portable-App-Exit-Code $($proc.ExitCode) (erwartet 0)" }
+        if (-not (Test-Path $shot) -or (Get-Item $shot).Length -le 0) { throw "Screenshot fehlt/leer: $shot" }
+        Write-Host "Portable-Screenshot OK ($((Get-Item $shot).Length) Bytes)"
+
+    - name: Silent uninstall (/S) and verify removal
+      shell: pwsh
+      run: |
+        $uninstaller = Get-ChildItem "C:\temp\us-test\Uninstall*.exe" | Select-Object -First 1
+        if (-not $uninstaller) { throw "Uninstaller nicht gefunden" }
+        $proc = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru -NoNewWindow
+        if ($proc.ExitCode -ne 0) { throw "Uninstaller-Exit-Code $($proc.ExitCode) (erwartet 0)" }
+        Start-Sleep -Seconds 3
+        if (Test-Path "C:\temp\us-test") { throw "Installationsverzeichnis wurde nicht entfernt: C:\temp\us-test" }
+        Write-Host "Uninstall OK"

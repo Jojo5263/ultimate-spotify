@@ -22,6 +22,8 @@ export type VisualFramePacket = {
   receivedAtPerf: number
   /** Date.now() beim Empfang. */
   receivedAtDate: number
+  /** Capture-Quelle des Main-Prozesses ('pipewire' | 'wasapi-loopback'). */
+  source?: 'pipewire' | 'wasapi-loopback'
 }
 
 type FrameListener = (frame: VisualFramePacket) => void
@@ -56,6 +58,7 @@ function ensureAttached(): void {
         clipped: f.clipped,
         sampleRate: f.sampleRate,
         captureTsMs: f.captureTsMs,
+        source: f.source,
         receivedAtPerf: performance.now(),
         receivedAtDate: Date.now()
       })

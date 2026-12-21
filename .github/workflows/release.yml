@@ -34,13 +34,39 @@ jobs:
           node-version: 22.x
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Hub tests
+        run: npm run test:hub
 
       - name: Build app
         run: npm run build
+
+      # Windows: erst unveröffentlicht bauen, installieren/starten/deinstallieren
+      # testen – veröffentlicht wird erst, wenn der Smoke-Test grün ist.
+      - name: Package Windows installers (unpublished, for smoke test)
+        if: runner.os == 'Windows'
+        run: npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+
+      - name: Windows installer smoke test (install, start, uninstall)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-smoke
 
       - name: Package and Publish
         run: npx electron-builder ${{ matrix.target }} --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EP_GH_IGNORE_TIME: true
+          # Optional: eigene Code-Signierung über Repo-Secrets (leer = unsigniert).
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}

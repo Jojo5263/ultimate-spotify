@@ -152,9 +152,15 @@ describe('main visualizer helpers', () => {
   })
 
   test('captureNeeded gates the loopback on either visual feature', () => {
-    assert.equal(captureNeeded({ visualizerEnabled: true }), true)
-    assert.equal(captureNeeded({ visualizerEnabled: false, karaokeVisualsEnabled: false, visualMode: 'auto' }), false)
-    assert.equal(captureNeeded({ visualizerEnabled: false, karaokeVisualsEnabled: true, visualMode: 'off' }), false)
-    assert.equal(captureNeeded({ visualizerEnabled: false, karaokeVisualsEnabled: true, visualMode: 'fractal' }), true)
+    assert.equal(captureNeeded({ visualizerEnabled: true }, 'linux'), true)
+    assert.equal(captureNeeded({ visualizerEnabled: false, karaokeVisualsEnabled: false, visualMode: 'auto' }, 'linux'), false)
+    assert.equal(captureNeeded({ visualizerEnabled: false, karaokeVisualsEnabled: true, visualMode: 'off' }, 'linux'), false)
+    assert.equal(captureNeeded({ visualizerEnabled: false, karaokeVisualsEnabled: true, visualMode: 'fractal' }, 'linux'), true)
+  })
+
+  test('captureNeeded also runs on win32 (WASAPI loopback), never on darwin', () => {
+    assert.equal(captureNeeded({ visualizerEnabled: true }, 'win32'), true)
+    assert.equal(captureNeeded({ visualizerEnabled: false, karaokeVisualsEnabled: true, visualMode: 'auto' }, 'win32'), true)
+    assert.equal(captureNeeded({ visualizerEnabled: true }, 'darwin'), false)
   })
 })

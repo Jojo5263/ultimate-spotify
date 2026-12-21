@@ -3,9 +3,11 @@ import { promisify } from 'node:util'
 import type { Settings, SustainFrameData, SustainRegionData } from '../shared/types'
 
 /**
- * Audio-Visualizer-Datenquelle: nimmt den Monitor der Standard-Senke
- * (PipeWire/Pulse) als PCM auf, rechnet im Main-Prozess eine kleine FFT
- * und sendet 24 logarithmische Pegelbänder ~40×/s an den Renderer.
+ * Audio-Visualizer-Datenquelle: nimmt System-Audio als PCM auf
+ * (Linux: Monitor der Standard-Senke via PipeWire/Pulse + ffmpeg;
+ * Windows: WASAPI-Loopback aus dem Renderer per IPC), rechnet im
+ * Main-Prozess eine kleine FFT und sendet 24 logarithmische
+ * Pegelbänder ~40×/s an den Renderer.
  * Jeder Frame trägt Sequenznummer und Aufnahme-Zeitstempel (Fensterzentrum
  * im PCM-Strom), damit der Renderer Onsets auf der Audio-Zeitskala
  * verankern kann statt auf der (jitterbehafteten) Empfangszeit.
@@ -379,6 +381,8 @@ export type VisualizerFrameData = {
   captureTsMs: number
   /** Wall-Clock (Date.now) beim Senden (wird im Sendetimer gesetzt). */
   sentAtMs: number
+  /** Capture-Quelle: 'pipewire' (Linux ffmpeg) oder 'wasapi-loopback' (Windows IPC). */
+  source?: 'pipewire' | 'wasapi-loopback'
 }
 
 export class VisualizerService {
@@ -389,19 +393,26 @@ export class VisualizerService {
   private latestFrame: VisualizerFrameData | null = null
   private stopped = true
   private starting = false
+  /** Windows: PCM kommt per IPC aus dem Renderer (WASAPI-Loopback) statt von ffmpeg. */
+  private ipcCapture = false
   private readonly onFrame: (frame: VisualizerFrameData) => void
+  private readonly platform: NodeJS.Platform
   /** Absolute Position von buffer[0] im PCM-Strom (Samples). */
   private bufferStartSample = 0
   private totalBytesRead = 0
   private frameSeq = 0
   private readonly autoGain = new InputAutoGain()
 
-  constructor(onFrame: (frame: VisualizerFrameData) => void) {
+  constructor(
+    onFrame: (frame: VisualizerFrameData) => void,
+    platform: NodeJS.Platform = process.platform
+  ) {
     this.onFrame = onFrame
+    this.platform = platform
   }
 
   get running(): boolean {
-    return this.proc !== null
+    return this.proc !== null || this.ipcCapture
   }
 
   async start(): Promise<void> {
@@ -414,7 +425,115 @@ export class VisualizerService {
     }
   }
 
+  private resetCaptureState(): void {
+    this.buffer = Buffer.alloc(0)
+    this.bufferStartSample = 0
+    this.totalBytesRead = 0
+    this.frameSeq = 0
+    this.latestFrame = null
+    this.autoGain.reset()
+  }
+
+  /** Sendet den neuesten Frame ~40×/s; `token` unterscheidet ffmpeg-Prozess (Linux) von IPC-Capture (Windows). */
+  private ensureSendTimer(token: ChildProcess | null): void {
+    if (this.sendTimer) {
+      clearInterval(this.sendTimer)
+      this.sendTimer = null
+    }
+    this.sendTimer = setInterval(() => {
+      const active = token === null ? this.ipcCapture : this.proc === token
+      if (active && this.latestFrame && !this.stopped) {
+        this.onFrame({ ...this.latestFrame, sentAtMs: Date.now() })
+      }
+    }, SEND_INTERVAL_MS)
+  }
+
+  /**
+   * Fenster/FFT aus einem PCM-Chunk (Float32-Bytes, mono @DEFAULT_SAMPLE_RATE).
+   * Gemeinsamer Pfad für Linux (`ffmpeg`-stdout) und Windows (Renderer-IPC).
+   */
+  private pushChunk(chunk: Buffer, source: 'pipewire' | 'wasapi-loopback'): void {
+    this.totalBytesRead += chunk.length
+    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
+    const frameBytes = FFT_SIZE * 4
+    const hopBytes = HOP_SIZE * 4
+    while (this.buffer.length >= frameBytes) {
+      const slice = this.buffer.subarray(0, frameBytes)
+      const samples = new Float32Array(FFT_SIZE)
+      for (let i = 0; i < FFT_SIZE; i += 1) {
+        samples[i] = slice.readFloatLE(i * 4)
+      }
+      // RMS über dasselbe Analysefenster wie Bänder/FFT (nicht nur die
+      // ersten 512 Samples): sonst hinkt die Energie-Schwelle dem
+      // Onset um bis zu ~46 ms hinterher und blockt Kick/Snare/Hat.
+      const rawRms = computeRms(samples)
+      const rawPeak = computePeak(samples)
+      const gain = this.autoGain.update(rawRms, rawPeak, (HOP_SIZE / DEFAULT_SAMPLE_RATE) * 1000)
+      if (gain !== 1) {
+        for (let i = 0; i < FFT_SIZE; i += 1) samples[i] *= gain
+      }
+      const { bands, kick } = computeBandsAndKick(samples, BAND_COUNT, DEFAULT_SAMPLE_RATE)
+      const percussion = computePercussionLevels(samples, DEFAULT_SAMPLE_RATE)
+      const sustain = computeSustainFeatures(samples, DEFAULT_SAMPLE_RATE)
+      const peak = computePeak(samples)
+      // Aufnahmezeit des Fensterzentrums: Alles, was nach dem Zentrum
+      // schon gelesen wurde, ist genau so alt.
+      const centerSample = this.bufferStartSample + FFT_SIZE / 2
+      const ageMs = Math.max(0, (this.totalBytesRead / 4 - centerSample) / DEFAULT_SAMPLE_RATE) * 1000
+      this.frameSeq += 1
+      this.latestFrame = {
+        bands,
+        rms: computeRms(samples),
+        peak,
+        clipped: rawPeak >= 0.98,
+        sampleRate: DEFAULT_SAMPLE_RATE,
+        kick,
+        snare: percussion.snare,
+        hat: percussion.hat,
+        sustain,
+        seq: this.frameSeq,
+        captureTsMs: Date.now() - ageMs,
+        sentAtMs: 0,
+        source
+      }
+      this.buffer = this.buffer.subarray(hopBytes)
+      this.bufferStartSample += HOP_SIZE
+    }
+  }
+
+  /**
+   * Windows: PCM-Chunks aus dem WASAPI-Loopback des Renderers einspeisen.
+   * Wird ignoriert, solange `start()` nicht lief (`stopped`) – der
+   * Renderer startet die Aufnahme nur, wenn Capture aktiviert ist.
+   */
+  ingestPcm(data: Uint8Array): void {
+    if (this.stopped || data.length === 0 || data.length > 1024 * 1024) return
+    this.ipcCapture = true
+    if (!this.sendTimer) this.ensureSendTimer(null)
+    this.pushChunk(Buffer.from(data), 'wasapi-loopback')
+  }
+
   private async startInternal(): Promise<void> {
+    // Windows: Kein ffmpeg/pactl – der Renderer captured das System-Audio
+    // per Electron-Loopback (WASAPI) und schickt PCM über IPC an
+    // `ingestPcm()`. Hier nur Zustand + Sendetimer vorbereiten; kommt
+    // kein PCM an, bleibt der Renderer im Ambient-Fallback.
+    if (this.platform === 'win32') {
+      this.stopped = false
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer)
+        this.retryTimer = null
+      }
+      this.resetCaptureState()
+      this.ensureSendTimer(null)
+      return
+    }
+    // Live-Capture braucht PipeWire/Pulse (`pactl` + `ffmpeg -f pulse`) –
+    // auf anderen Plattformen schlicht nicht versuchen.
+    if (this.platform !== 'linux') {
+      this.stopped = true
+      return
+    }
     this.stopped = false
     if (this.retryTimer) {
       clearTimeout(this.retryTimer)
@@ -435,12 +554,7 @@ export class VisualizerService {
       this.sendTimer = null
     }
 
-    this.buffer = Buffer.alloc(0)
-    this.bufferStartSample = 0
-    this.totalBytesRead = 0
-    this.frameSeq = 0
-    this.latestFrame = null
-    this.autoGain.reset()
+    this.resetCaptureState()
     const proc = spawn(
       'ffmpeg',
       ['-f', 'pulse', '-i', monitor, '-ac', '1', '-ar', String(DEFAULT_SAMPLE_RATE), '-f', 'f32le', 'pipe:1'],
@@ -450,64 +564,12 @@ export class VisualizerService {
 
     proc.stdout?.on('data', (chunk: Buffer) => {
       if (this.proc !== proc) return
-      this.totalBytesRead += chunk.length
-      this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
-      const frameBytes = FFT_SIZE * 4
-      const hopBytes = HOP_SIZE * 4
-      while (this.buffer.length >= frameBytes) {
-        const slice = this.buffer.subarray(0, frameBytes)
-        const samples = new Float32Array(FFT_SIZE)
-        for (let i = 0; i < FFT_SIZE; i += 1) {
-          samples[i] = slice.readFloatLE(i * 4)
-        }
-        // RMS über dasselbe Analysefenster wie Bänder/FFT (nicht nur die
-        // ersten 512 Samples): sonst hinkt die Energie-Schwelle dem
-        // Onset um bis zu ~46 ms hinterher und blockt Kick/Snare/Hat.
-        const rawRms = computeRms(samples)
-        const rawPeak = computePeak(samples)
-        const gain = this.autoGain.update(
-          rawRms,
-          rawPeak,
-          (HOP_SIZE / DEFAULT_SAMPLE_RATE) * 1000
-        )
-        if (gain !== 1) {
-          for (let i = 0; i < FFT_SIZE; i += 1) samples[i] *= gain
-        }
-        const { bands, kick } = computeBandsAndKick(samples, BAND_COUNT, DEFAULT_SAMPLE_RATE)
-        const percussion = computePercussionLevels(samples, DEFAULT_SAMPLE_RATE)
-        const sustain = computeSustainFeatures(samples, DEFAULT_SAMPLE_RATE)
-        const peak = computePeak(samples)
-        // Aufnahmezeit des Fensterzentrums: Alles, was nach dem Zentrum
-        // schon gelesen wurde, ist genau so alt.
-        const centerSample = this.bufferStartSample + FFT_SIZE / 2
-        const ageMs = Math.max(0, (this.totalBytesRead / 4 - centerSample) / DEFAULT_SAMPLE_RATE) * 1000
-        this.frameSeq += 1
-        this.latestFrame = {
-          bands,
-          rms: computeRms(samples),
-          peak,
-          clipped: rawPeak >= 0.98,
-          sampleRate: DEFAULT_SAMPLE_RATE,
-          kick,
-          snare: percussion.snare,
-          hat: percussion.hat,
-          sustain,
-          seq: this.frameSeq,
-          captureTsMs: Date.now() - ageMs,
-          sentAtMs: 0
-        }
-        this.buffer = this.buffer.subarray(hopBytes)
-        this.bufferStartSample += HOP_SIZE
-      }
+      this.pushChunk(chunk, 'pipewire')
     })
     proc.on('error', () => this.handleExit(proc))
     proc.on('exit', () => this.handleExit(proc))
 
-    this.sendTimer = setInterval(() => {
-      if (this.proc === proc && this.latestFrame && !this.stopped) {
-        this.onFrame({ ...this.latestFrame, sentAtMs: Date.now() })
-      }
-    }, SEND_INTERVAL_MS)
+    this.ensureSendTimer(proc)
   }
 
   private handleExit(proc: ChildProcess): void {
@@ -539,7 +601,8 @@ export class VisualizerService {
       },
       seq: this.frameSeq,
       captureTsMs: now,
-      sentAtMs: now
+      sentAtMs: now,
+      source: 'pipewire'
     })
     // Unerwarteter ffmpeg-Abbruch (z. B. Sink-Wechsel): nach kurzer Pause
     // automatisch neu verbinden, statt dauerhaft im Ambient-Fallback zu bleiben.
@@ -552,6 +615,7 @@ export class VisualizerService {
 
   stop(): void {
     this.stopped = true
+    this.ipcCapture = false
     if (this.retryTimer) {
       clearTimeout(this.retryTimer)
       this.retryTimer = null
@@ -579,9 +643,16 @@ export class VisualizerService {
 /**
  * Muss die Loopback-Aufzeichnung laufen? Sie versorgt sowohl den Balken-
  * Visualizer (Now Playing/Idle) als auch die Karaoke-Sync-Engine. Läuft,
- * sobald eines der beiden Features aktiv ist.
+ * sobald eines der beiden Features aktiv ist. Linux nutzt PipeWire/Pulse
+ * (`ffmpeg -f pulse`), Windows WASAPI-Loopback über den Renderer
+ * (Electron `getDisplayMedia` mit `audio: 'loopback'`). Auf anderen
+ * Plattformen bleibt der Ambient-Fallback des Renderers aktiv.
  */
-export function captureNeeded(settings: Pick<Settings, 'visualizerEnabled' | 'karaokeVisualsEnabled' | 'visualMode'>): boolean {
+export function captureNeeded(
+  settings: Pick<Settings, 'visualizerEnabled' | 'karaokeVisualsEnabled' | 'visualMode'>,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (platform !== 'linux' && platform !== 'win32') return false
   if (settings.visualizerEnabled !== false) return true
   return settings.karaokeVisualsEnabled !== false && Boolean(settings.visualMode) && settings.visualMode !== 'off'
 }
