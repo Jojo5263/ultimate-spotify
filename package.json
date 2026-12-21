@@ -13,6 +13,7 @@
   "main": "./out/main/index.js",
   "author": "Joshua",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "electron-vite dev -- --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist",
     "build": "electron-vite build",
