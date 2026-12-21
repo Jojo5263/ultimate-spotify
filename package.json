@@ -21,7 +21,7 @@
     "app:windowed": "bash scripts/start-display.sh --windowed",
     "app:demo": "bash scripts/start-display.sh --demo --windowed",
     "hub": "node hub/cli.js",
-    "test:hub": "node --test hub/test/",
+    "test:hub": "node --test hub/test/*.js",
     "test": "node --test test/*.js hub/test/*.js",
     "typecheck": "tsc --noEmit",
     "dist": "npm run build && electron-builder --publish never",
