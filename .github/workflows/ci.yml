@@ -76,5 +76,5 @@ jobs:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
 
-      - name: Windows installer smoke test (install, start, uninstall)
+      - name: Windows installer smoke test (install, uninstall)
         uses: ./.github/actions/windows-smoke

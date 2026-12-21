@@ -48,7 +48,7 @@ jobs:
       - name: Build app
         run: npm run build
 
-      # Windows: erst unveröffentlicht bauen, installieren/starten/deinstallieren
+      # Windows: erst unveröffentlicht bauen, installieren/deinstallieren
       # testen – veröffentlicht wird erst, wenn der Smoke-Test grün ist.
       - name: Package Windows installers (unpublished, for smoke test)
         if: runner.os == 'Windows'
@@ -58,7 +58,7 @@ jobs:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
 
-      - name: Windows installer smoke test (install, start, uninstall)
+      - name: Windows installer smoke test (install, uninstall)
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-smoke
 
