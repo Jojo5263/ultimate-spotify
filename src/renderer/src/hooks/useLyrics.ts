@@ -52,6 +52,18 @@ export function useLyrics(track: TrackInfo | null, enabled: boolean, demo: boole
     const forceRefresh = forceNextRef.current
     forceNextRef.current = false
 
+    if (!window.partyfy) {
+      setLyrics({
+        status: 'error',
+        synced: false,
+        source: null,
+        lines: [],
+        error: 'Electron-Bridge (Preload) nicht verfügbar'
+      })
+      setLoading(false)
+      return
+    }
+
     window.partyfy
       .getLyrics(query, { forceRefresh })
       .then((result) => {

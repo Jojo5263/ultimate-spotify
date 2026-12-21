@@ -43,6 +43,12 @@ export const HUB_UNSUPPORTED_REASON =
   'Unter Windows/macOS wird Soloist/Spotify direkt ans Standard-Ausgabegerät geroutet – ' +
   'für synchronen Multi-Output-Betrieb wären Drittanbieter-Treiber (z. B. VB-Cable/VoiceMeeter) nötig.'
 
+/** Linux ohne lauffähiges PipeWire (z. B. ChromeOS/Crostini-Container). */
+export const HUB_NO_PIPEWIRE_REASON =
+  'Der Audio-Hub braucht PipeWire (pactl, pw-loopback) – auf diesem System nicht verfügbar ' +
+  '(z. B. ChromeOS/Crostini oder fehlende PipeWire-Installation). Anzeige, Karaoke, Demo und ' +
+  'die Sonos-Steuerung funktionieren trotzdem; Soloist/Spotify spielt direkt über das Standard-Gerät.'
+
 export function createHubController({ configPath, statePath, platform = process.platform }) {
   if (!configPath || !statePath) {
     throw new Error('createHubController requires { configPath, statePath }')
@@ -50,7 +56,29 @@ export function createHubController({ configPath, statePath, platform = process.
   // Plattform-Abstraktion: PipeWire (`pactl`/`pw-loopback`) gibt es nur
   // unter Linux. Auf Windows/macOS liefert jeder Aufruf einen ehrlichen
   // „nicht unterstützt“-Status, statt Linux-Binaries auszuführen.
-  const supported = platform === 'linux'
+  // Unter Linux zusätzlich per Probe prüfen, ob PipeWire wirklich da
+  // ist – im ChromeOS-Crostini-Container (und Minimalsystemen ohne
+  // PipeWire) würde pactl sonst bei jedem Aufruf scheitern.
+  const platformLinux = platform === 'linux'
+  let pipewireProbe = null
+
+  async function pipewireAvailable() {
+    if (!platformLinux) return false
+    pipewireProbe ??= (async () => {
+      if ((await pipewireVersion()) === 'unknown') return false
+      try {
+        await listSinks()
+        return true
+      } catch {
+        return false
+      }
+    })()
+    return pipewireProbe
+  }
+
+  function unsupportedReason() {
+    return platformLinux ? HUB_NO_PIPEWIRE_REASON : HUB_UNSUPPORTED_REASON
+  }
 
   function unsupportedStatus() {
     const config = loadConfig()
@@ -61,7 +89,7 @@ export function createHubController({ configPath, statePath, platform = process.
       defaultSink: null,
       outputs: [],
       supported: false,
-      unsupportedReason: HUB_UNSUPPORTED_REASON
+      unsupportedReason: unsupportedReason()
     }
   }
 
@@ -139,7 +167,7 @@ export function createHubController({ configPath, statePath, platform = process.
   }
 
   async function getStatus() {
-    if (!supported) return unsupportedStatus()
+    if (!(await pipewireAvailable())) return unsupportedStatus()
     const config = loadConfig()
     const sinks = await listSinks()
     ensureOutputEntries(sinks, config)
@@ -170,7 +198,7 @@ export function createHubController({ configPath, statePath, platform = process.
   }
 
   async function start() {
-    if (!supported) return { loopbacks: [] }
+    if (!(await pipewireAvailable())) return { loopbacks: [] }
     const config = loadConfig()
     let sinks = await listSinks()
     ensureOutputEntries(sinks, config)
@@ -202,7 +230,7 @@ export function createHubController({ configPath, statePath, platform = process.
   }
 
   async function stop() {
-    if (!supported) return
+    if (!(await pipewireAvailable())) return
     const state = loadState()
     if (!state) return
     killLoopbacks(state)
@@ -213,7 +241,7 @@ export function createHubController({ configPath, statePath, platform = process.
   }
 
   async function setEnabled(sink, enabled) {
-    if (!supported) return unsupportedStatus()
+    if (!(await pipewireAvailable())) return unsupportedStatus()
     const config = loadConfig()
     const current = config.outputs[sink] ?? { enabled: true, latencyMs: defaultLatencyForSink(sink) }
     config.outputs[sink] = { ...current, enabled: Boolean(enabled) }
@@ -223,7 +251,7 @@ export function createHubController({ configPath, statePath, platform = process.
   }
 
   async function setDelay(sink, ms) {
-    if (!supported) return unsupportedStatus()
+    if (!(await pipewireAvailable())) return unsupportedStatus()
     const value = Math.round(Number(ms))
     if (!Number.isFinite(value) || value < 0 || value > 5000) {
       throw new Error('Latency must be between 0 and 5000 ms')
@@ -237,7 +265,9 @@ export function createHubController({ configPath, statePath, platform = process.
   }
 
   async function setDefault(on) {
-    if (!supported) return { defaultSink: null, supported: false, unsupportedReason: HUB_UNSUPPORTED_REASON }
+    if (!(await pipewireAvailable())) {
+      return { defaultSink: null, supported: false, unsupportedReason: unsupportedReason() }
+    }
     const config = loadConfig()
     if (on) {
       const state = loadState() ?? {}
@@ -252,11 +282,11 @@ export function createHubController({ configPath, statePath, platform = process.
   }
 
   async function doctor() {
-    if (!supported) {
+    if (!(await pipewireAvailable())) {
       return {
         supported: false,
-        unsupportedReason: HUB_UNSUPPORTED_REASON,
-        pipewire: 'not applicable (Linux/PipeWire only)',
+        unsupportedReason: unsupportedReason(),
+        pipewire: 'not available (PipeWire/pactl missing — e.g. ChromeOS/Crostini)',
         sinks: [],
         sources: [],
         defaultSink: null,

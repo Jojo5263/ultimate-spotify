@@ -58,3 +58,4 @@ export declare function createHubController(options: {
 }): HubController
 
 export declare const HUB_UNSUPPORTED_REASON: string
+export declare const HUB_NO_PIPEWIRE_REASON: string

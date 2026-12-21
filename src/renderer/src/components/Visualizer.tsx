@@ -11,7 +11,7 @@ export function VisualizerBackground(): React.JSX.Element {
   const smoothRef = useRef<number[]>([])
 
   useEffect(() => {
-    return window.partyfy.onVisualizerLevels((levels) => {
+    return window.partyfy?.onVisualizerLevels((levels) => {
       levelsRef.current = levels
     })
   }, [])

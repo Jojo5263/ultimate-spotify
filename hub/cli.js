@@ -5,9 +5,12 @@
  * this CLI stores machine-local files under the XDG directories.
  */
 
-import { homedir } from 'node:os'
+import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { createHubController } from './controller.js'
+import { createSonosController } from './sonosController.js'
+import { SonosStreamService } from './sonosStream.js'
+import { chooseHostIp } from './sonos.js'
 
 function hubPaths() {
   if (process.platform === 'win32') {
@@ -32,7 +35,9 @@ function hubPaths() {
   }
 }
 
-const hub = createHubController(hubPaths())
+const hubPathSet = hubPaths()
+const hub = createHubController(hubPathSet)
+const sonos = createSonosController({ configPath: hubPathSet.configPath })
 
 function printStatus(status) {
   if (status.supported === false) {
@@ -53,12 +58,20 @@ function printStatus(status) {
   }
 }
 
+function printSonosDoctor(info) {
+  console.log(
+    `\nSonos: ${info.knownDevices} known, ${info.enabledDevices} enabled ` +
+      `(control: all platforms, hub-master stream: ${info.streamingSupported ? 'available (Linux/PipeWire)' : 'Linux only'})`
+  )
+}
+
 async function cmdDoctor() {
   const info = await hub.doctor()
   if (info.supported === false) {
     console.log(`Hub: NOT SUPPORTED on this platform (${process.platform})`)
     console.log(info.unsupportedReason ?? 'Audio hub is Linux/PipeWire only.')
     console.log(`PipeWire: ${info.pipewire}`)
+    printSonosDoctor(await sonos.doctor())
     return
   }
   console.log(`PipeWire: ${info.pipewire}`)
@@ -73,13 +86,117 @@ async function cmdDoctor() {
       ? `Bluetooth: controller ${bt.controller ?? '?'}, powered=${bt.powered ? 'yes' : 'no'}`
       : 'Bluetooth: not available (no controller responding — check adapter/rfkill; on the PC BT may only exist on the laptop)'
   )
+  printSonosDoctor(await sonos.doctor())
+}
+
+function printSonosStatus(status) {
+  console.log(`Sonos stream (hub master): ${status.streamingSupported ? 'supported (Linux)' : 'Linux only'}; devices: ${status.devices.length}`)
+  for (const d of status.devices) {
+    const group = d.isCoordinator ? 'coordinator' : d.groupId ? 'follower' : 'standalone'
+    console.log(
+      `  ${d.enabled ? '[on] ' : '[off]'} ${d.name} (${d.address}) uuid=${d.uuid} ` +
+        `volume=${d.volume ?? '?'} state=${d.state ?? '?'} group=${group}`
+    )
+  }
+  if (status.devices.length === 0) {
+    console.log('  (none known — try: hub sonos discover, or hub sonos add <ip>)')
+  }
+}
+
+async function resolveSonosDevice(arg) {
+  const status = await sonos.getStatus()
+  const device =
+    status.devices.find((d) => d.uuid === arg || d.uuid.startsWith(String(arg)) || d.name === arg) ?? null
+  if (!device) throw new Error(`Sonos device not found: ${arg} (known: ${status.devices.map((d) => d.name).join(', ') || 'none'})`)
+  return device
+}
+
+async function cmdSonos(sub, arg2, arg3) {
+  switch (sub) {
+    case 'discover':
+      printSonosStatus(await sonos.discover())
+      return
+    case 'status':
+      printSonosStatus(await sonos.getStatus())
+      return
+    case 'add': {
+      if (!arg2) throw new Error('Usage: hub sonos add <ip>')
+      printSonosStatus(await sonos.addByAddress(arg2))
+      return
+    }
+    case 'enable':
+    case 'disable': {
+      if (!arg2) throw new Error(`Usage: hub sonos ${sub} <device>`)
+      const device = await resolveSonosDevice(arg2)
+      printSonosStatus(await sonos.setEnabled(device.uuid, sub === 'enable'))
+      return
+    }
+    case 'volume': {
+      if (!arg2 || arg3 === undefined) throw new Error('Usage: hub sonos volume <device> <0..100>')
+      const device = await resolveSonosDevice(arg2)
+      printSonosStatus(await sonos.setVolume(device.uuid, Number(arg3)))
+      return
+    }
+    case 'play':
+    case 'pause':
+    case 'stop': {
+      const uuid = arg2 ? (await resolveSonosDevice(arg2)).uuid : undefined
+      printSonosStatus(await sonos[sub](uuid))
+      return
+    }
+    case 'group':
+      printSonosStatus(await sonos.group())
+      return
+    case 'ungroup': {
+      if (!arg2) throw new Error('Usage: hub sonos ungroup <device>')
+      const device = await resolveSonosDevice(arg2)
+      printSonosStatus(await sonos.ungroup(device.uuid))
+      return
+    }
+    case 'stream-start': {
+      const doctor = await sonos.doctor()
+      if (!doctor.streamingSupported) {
+        console.log('Sonos hub-master stream needs Linux/PipeWire (control commands work everywhere).')
+        return
+      }
+      const before = await sonos.getStatus()
+      const enabled = before.devices.filter((d) => d.enabled)
+      if (!enabled.length) throw new Error('No enabled Sonos devices — use: hub sonos enable <device>')
+      const streamer = new SonosStreamService()
+      await streamer.start()
+      const hostIp = chooseHostIp(networkInterfaces(), enabled[0].address)
+      const url = streamer.urlFor(hostIp)
+      await sonos.playStream(url, 'Ultimate Spotify (Hub-Master)')
+      console.log(`Sonos stream playing on the group (${url}). Ctrl-C to stop.`)
+      await new Promise((resolve) => {
+        const done = () => resolve()
+        process.once('SIGINT', done)
+        process.once('SIGTERM', done)
+      })
+      try {
+        await sonos.stopStream()
+      } catch {
+        /* device may be gone */
+      }
+      await streamer.stop()
+      console.log('Sonos stream stopped.')
+      return
+    }
+    case 'stream-stop':
+      printSonosStatus(await sonos.stopStream())
+      return
+    default:
+      console.log(`Usage: hub sonos <discover|status|add <ip>|enable|disable <device>|volume <device> <0..100>|play|pause|stop [device]|group|ungroup <device>|stream-start|stream-stop>`)
+  }
 }
 
 async function main() {
-  const [command, arg1, arg2] = process.argv.slice(2)
+  const [command, arg1, arg2, arg3] = process.argv.slice(2)
   switch (command) {
     case 'doctor':
       return cmdDoctor()
+    case 'sonos':
+      return cmdSonos(arg1, arg2, arg3)
     case 'start': {
       const preStatus = await hub.getStatus()
       if (preStatus.supported === false) {
@@ -134,13 +251,25 @@ Usage:
   hub disable <sink>          Disable an output
   hub delay <sink> <ms>       Set inherent latency of an output (e.g. Bluetooth ~220)
   hub default <on|off>        Route the system default sink through the hub master
+  hub sonos discover          Find Sonos speakers on the LAN (SSDP/UPnP)
+  hub sonos status            Known Sonos devices, volumes, groups
+  hub sonos add <ip>          Add a speaker by IP (when discovery is blocked)
+  hub sonos enable|disable <device>
+  hub sonos volume <device> <0..100>
+  hub sonos play|pause|stop [device]
+  hub sonos group             Link all enabled speakers into one group
+  hub sonos ungroup <device>
+  hub sonos stream-start      Play the hub-master audio on the Sonos group (Linux; Ctrl-C stops)
+  hub sonos stream-stop       Stop playback on the group coordinator
 
 Notes:
 - Config/state live in $XDG_CONFIG_HOME/ultimate-spotify/ and
   $XDG_STATE_HOME/ultimate-spotify/ on Linux, under %LOCALAPPDATA%\\ultimate-spotify/
   on Windows (machine-local, gitignored).
-- The audio hub is Linux-only: on Windows/macOS every command reports
-  NOT SUPPORTED instead of calling pactl/pw-loopback.
+- The PipeWire audio hub is Linux-only: on Windows/macOS hub commands
+  report NOT SUPPORTED instead of calling pactl/pw-loopback. Sonos
+  control (hub sonos …) works on every platform; only streaming the
+  hub master into Sonos needs Linux/PipeWire.
 - The Electron app uses its userData dir for the same files.`)
   }
 }

@@ -125,6 +125,7 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
   )
 
   useEffect(() => {
+    if (!window.partyfy) return
     let alive = true
     void window.partyfy
       .getDisplays()

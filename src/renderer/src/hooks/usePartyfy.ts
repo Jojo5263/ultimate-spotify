@@ -9,6 +9,9 @@ export function usePartyfy(): {
   const [settings, setSettings] = useState<Settings | null>(null)
 
   useEffect(() => {
+    // Ohne Preload (z. B. defekter Build) nicht abstürzen – die App
+    // läuft dann mit leerem State/Demo-Fallback weiter.
+    if (!window.partyfy) return
     let alive = true
     void window.partyfy.getState().then((s) => {
       if (alive) setState(s)

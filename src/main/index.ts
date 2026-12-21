@@ -18,9 +18,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 
 const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
+import { createSonosController, type SonosController } from '../../hub/sonosController.js'
+import { SonosStreamService } from '../../hub/sonosStream.js'
+import { chooseHostIp } from '../../hub/sonos.js'
+import { MASTER_SINK_NAME } from '../../hub/config.js'
+import { networkInterfaces } from 'os'
 import {
   isLinuxPlatform,
   isWindowsPlatform,
+  preloadPathFor,
   soloistApiKeyPathFor,
   soloistRestartSupported,
   unsupportedHubStatus,
@@ -49,6 +55,7 @@ import type {
   BridgeState,
   DisplayInfo,
   HubStatus,
+  SonosStatus,
   LyricsCandidate,
   LyricsQuery,
   Settings,
@@ -128,6 +135,8 @@ let settings: Settings = { ...DEFAULT_SETTINGS }
 let mainWindow: BrowserWindow | null = null
 let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
+let sonos: SonosController | null = null
+let sonosStreamer: SonosStreamService | null = null
 let windowsSoloist: WindowsSoloistService | null = null
 let visualizer: VisualizerService | null = null
 let fade: FadeService | null = null
@@ -239,9 +248,9 @@ function createWindow(): void {
     autoHideMenuBar: true,
     backgroundColor: '#05010c',
     show: false,
-    title: 'Partyfy Display',
+    title: 'Ultimate Spotify',
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
+      preload: preloadPathFor(__dirname),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -655,6 +664,93 @@ function registerIpc(): void {
     return broadcastHubStatus()
   })
 
+  // Sonos: LAN-UPnP-Steuerung läuft auf jeder Plattform; nur der
+  // Master-Stream braucht PipeWire (Linux) als Quelle.
+  const requireSonos = (): SonosController => {
+    if (!sonos) throw new Error('Sonos controller not initialized')
+    return sonos
+  }
+  const sonosStatus = async (lastError: string | null = null): Promise<SonosStatus> => {
+    const base = await requireSonos().getStatus()
+    return {
+      supported: base.supported,
+      streamingSupported: base.streamingSupported && isLinuxPlatform(),
+      streamRunning: sonosStreamer?.running ?? false,
+      devices: base.devices,
+      groups: base.groups,
+      lastError
+    }
+  }
+  const broadcastSonosStatus = async (lastError: string | null = null): Promise<SonosStatus> => {
+    const status = await sonosStatus(lastError)
+    broadcast('sonos:changed', status)
+    return status
+  }
+  const sonosAction = async (fn: () => Promise<unknown>): Promise<SonosStatus> => {
+    try {
+      await fn()
+      return broadcastSonosStatus()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      console.error('[partyfy] sonos action failed', err)
+      return broadcastSonosStatus(message)
+    }
+  }
+  ipcMain.handle('sonos:status', () => sonosStatus())
+  ipcMain.handle('sonos:discover', () => sonosAction(() => requireSonos().discover()))
+  ipcMain.handle('sonos:add', (_event, address: string) =>
+    sonosAction(() => requireSonos().addByAddress(String(address ?? '')))
+  )
+  ipcMain.handle('sonos:set-enabled', (_event, uuid: string, enabled: boolean) =>
+    sonosAction(() => requireSonos().setEnabled(String(uuid), Boolean(enabled)))
+  )
+  ipcMain.handle('sonos:set-volume', (_event, uuid: string, volume: number) =>
+    sonosAction(() => requireSonos().setVolume(String(uuid), Number(volume)))
+  )
+  ipcMain.handle('sonos:play', (_event, uuid?: string) =>
+    sonosAction(() => requireSonos().play(uuid ? String(uuid) : undefined))
+  )
+  ipcMain.handle('sonos:pause', (_event, uuid?: string) =>
+    sonosAction(() => requireSonos().pause(uuid ? String(uuid) : undefined))
+  )
+  ipcMain.handle('sonos:stop', (_event, uuid?: string) =>
+    sonosAction(() => requireSonos().stop(uuid ? String(uuid) : undefined))
+  )
+  ipcMain.handle('sonos:group', () => sonosAction(() => requireSonos().group()))
+  ipcMain.handle('sonos:ungroup', (_event, uuid: string) =>
+    sonosAction(() => requireSonos().ungroup(String(uuid)))
+  )
+  ipcMain.handle('sonos:stream-start', () =>
+    sonosAction(async () => {
+      if (!isLinuxPlatform()) {
+        throw new Error(
+          'Der Sonos-Audio-Stream braucht die PipeWire-Hub-Quelle und ist nur unter Linux verfügbar – Steuerung (Play/Volume/Gruppen) geht überall.'
+        )
+      }
+      const before = await requireSonos().getStatus()
+      const enabled = before.devices.filter((d) => d.enabled)
+      if (!enabled.length) {
+        throw new Error('Keine aktivierten Sonos-Geräte – erst Geräte aktivieren.')
+      }
+      sonosStreamer ??= new SonosStreamService({ masterSink: MASTER_SINK_NAME })
+      if (!sonosStreamer.running) await sonosStreamer.start()
+      if (sonosStreamer.lastError) throw new Error(sonosStreamer.lastError)
+      const hostIp = chooseHostIp(networkInterfaces(), enabled[0].address)
+      const url = sonosStreamer.urlFor(hostIp)
+      await requireSonos().playStream(url, 'Ultimate Spotify (Hub-Master)')
+    })
+  )
+  ipcMain.handle('sonos:stream-stop', () =>
+    sonosAction(async () => {
+      try {
+        await requireSonos().stopStream()
+      } catch {
+        // Kein Gerät aktiv/o. ä. – Stream trotzdem stoppen.
+      }
+      await sonosStreamer?.stop()
+    })
+  )
+
 
   ipcMain.handle('window:set-mode', (_event, mode: WindowMode): void => {
     if (!mainWindow) return
@@ -792,6 +888,10 @@ if (!gotLock) {
       configPath: join(app.getPath('userData'), 'hub.config.json'),
       statePath: join(app.getPath('userData'), '.hub-state.json')
     })
+    sonos = createSonosController({
+      configPath: join(app.getPath('userData'), 'hub.config.json')
+    })
+    sonosStreamer = new SonosStreamService({ masterSink: MASTER_SINK_NAME })
     if (isWindowsPlatform()) {
       windowsSoloist = new WindowsSoloistService()
     }
@@ -915,6 +1015,7 @@ if (!gotLock) {
     bridge?.stop()
     windowsSoloist?.stop()
     visualizer?.stop()
+    void sonosStreamer?.stop()
     fade?.shutdown()
     if (skipPollTimer) clearInterval(skipPollTimer)
   })

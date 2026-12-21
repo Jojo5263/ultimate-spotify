@@ -2985,6 +2985,93 @@ kbd {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+/* Sonos-Sektion im Hub-Panel */
+.sp-sonos {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sp-sonos-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sp-sonos-head h3 {
+  margin: 0;
+  margin-right: auto;
+  font-size: 1rem;
+}
+
+.sp-sonos-error {
+  margin: 12px 0 0;
+  color: #ff9d9d;
+  font-size: 0.88rem;
+}
+
+.sp-sonos-device {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.sp-sonos-device.is-off {
+  opacity: 0.55;
+}
+
+.sp-sonos-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sp-sonos-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-sonos-sub {
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-sonos-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.sp-sonos-volume input[type='range'] {
+  width: 110px;
+}
+
+.sp-sonos-add {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.sp-sonos-add input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+}
+
 @media (max-width: 760px) {
   .sp-hub-output {
     flex-wrap: wrap;

@@ -418,6 +418,37 @@ export type HubStatus = {
   unsupportedReason?: string
 }
 
+/** Ein bekannter Sonos-Speaker (LAN-UPnP, plattformunabhängig steuerbar). */
+export type SonosDeviceInfo = {
+  uuid: string
+  name: string
+  address: string
+  enabled: boolean
+  volume: number | null
+  /** Transport-Zustand (PLAYING/PAUSED_PLAYBACK/STOPPED/…), null wenn unerreichbar. */
+  state: string | null
+  groupId: string | null
+  isCoordinator: boolean
+  coordinatorUuid: string | null
+}
+
+export type SonosGroupInfo = {
+  id: string
+  name: string
+  coordinatorUuid: string
+  members: string[]
+}
+
+export type SonosStatus = {
+  supported: boolean
+  /** true nur unter Linux (Stream braucht die PipeWire-Master-Quelle). */
+  streamingSupported: boolean
+  streamRunning: boolean
+  devices: SonosDeviceInfo[]
+  groups: SonosGroupInfo[]
+  lastError?: string | null
+}
+
 export type PartyfyApi = {
   /** `process.platform` des Main-Prozesses ('linux' | 'darwin' | 'win32' | …). */
   platform: string
@@ -449,6 +480,19 @@ export type PartyfyApi = {
   hubSetDelay: (sink: string, ms: number) => Promise<HubStatus>
   hubSetDefault: (on: boolean) => Promise<HubStatus>
   onHubChanged: (cb: (status: HubStatus) => void) => () => void
+  getSonosStatus: () => Promise<SonosStatus>
+  sonosDiscover: () => Promise<SonosStatus>
+  sonosAdd: (address: string) => Promise<SonosStatus>
+  sonosSetEnabled: (uuid: string, enabled: boolean) => Promise<SonosStatus>
+  sonosSetVolume: (uuid: string, volume: number) => Promise<SonosStatus>
+  sonosPlay: (uuid?: string) => Promise<SonosStatus>
+  sonosPause: (uuid?: string) => Promise<SonosStatus>
+  sonosStop: (uuid?: string) => Promise<SonosStatus>
+  sonosGroup: () => Promise<SonosStatus>
+  sonosUngroup: (uuid: string) => Promise<SonosStatus>
+  sonosStreamStart: () => Promise<SonosStatus>
+  sonosStreamStop: () => Promise<SonosStatus>
+  onSonosChanged: (cb: (status: SonosStatus) => void) => () => void
   onVisualizerLevels: (cb: (levels: number[]) => void) => () => void
   /** Windows: PCM-Chunks (Float32 mono @22050 Hz) aus dem WASAPI-Loopback an den Main-Prozess senden. */
   sendVisualizerPcm: (data: Uint8Array) => void

@@ -59,3 +59,26 @@ test('HUB_UNSUPPORTED_REASON mentions the Windows driver alternative', () => {
   assert.match(HUB_UNSUPPORTED_REASON, /Windows/)
   assert.match(HUB_UNSUPPORTED_REASON, /Drittanbieter-Treiber/)
 })
+
+// Linux ohne PipeWire (z. B. ChromeOS/Crostini): Probe muss fehlschlagen
+// und ehrlich „nicht verfügbar“ melden, statt pactl-Fehler zu werfen.
+describe('hub on linux without PipeWire (ChromeOS/Crostini-like)', () => {
+  test('getStatus/doctor report unsupported with ChromeOS hint', async () => {
+    const { hub } = makeHub('linux')
+    const previousPath = process.env.PATH
+    process.env.PATH = ''
+    try {
+      const status = await hub.getStatus()
+      assert.equal(status.supported, false)
+      assert.equal(status.running, false)
+      assert.deepEqual(status.outputs, [])
+      assert.match(status.unsupportedReason, /PipeWire/)
+      assert.match(status.unsupportedReason, /ChromeOS/)
+      const info = await hub.doctor()
+      assert.equal(info.supported, false)
+      assert.match(info.pipewire, /not available/)
+    } finally {
+      process.env.PATH = previousPath
+    }
+  })
+})

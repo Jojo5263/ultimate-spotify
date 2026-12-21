@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import type { HubOutputInfo, HubStatus } from '@shared/types'
+import type { HubOutputInfo, HubStatus, SonosDeviceInfo, SonosStatus } from '@shared/types'
 import { IconClose, IconDevices, IconPlay, IconPause } from './Icons'
 
 type Props = {
@@ -11,6 +11,16 @@ type Props = {
   onToggle: (sink: string, enabled: boolean) => void
   onDelay: (sink: string, ms: number) => void
   onDefault: (on: boolean) => void
+  sonos: SonosStatus | null
+  onSonosDiscover: () => void
+  onSonosToggle: (uuid: string, enabled: boolean) => void
+  onSonosVolume: (uuid: string, volume: number) => void
+  onSonosPlayPause: (device: SonosDeviceInfo) => void
+  onSonosGroup: () => void
+  onSonosUngroup: (uuid: string) => void
+  onSonosStreamStart: () => void
+  onSonosStreamStop: () => void
+  onSonosAdd: (address: string) => void
 }
 
 function prettyName(name: string): string {
@@ -93,7 +103,194 @@ function OutputRow({
   )
 }
 
-export function HubOverlay({ status, onClose, onStart, onStop, onToggle, onDelay, onDefault }: Props): React.JSX.Element {
+function SonosRow({
+  device,
+  onToggle,
+  onVolume,
+  onPlayPause,
+  onUngroup
+}: {
+  device: SonosDeviceInfo
+  onToggle: (uuid: string, enabled: boolean) => void
+  onVolume: (uuid: string, volume: number) => void
+  onPlayPause: (device: SonosDeviceInfo) => void
+  onUngroup: (uuid: string) => void
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(String(device.volume ?? 50))
+
+  useEffect(() => {
+    setDraft(String(device.volume ?? 50))
+  }, [device.uuid, device.volume])
+
+  const commit = (): void => {
+    const value = Number(draft)
+    if (Number.isFinite(value)) {
+      onVolume(device.uuid, Math.max(0, Math.min(100, Math.round(value))))
+    }
+  }
+
+  const playing = device.state === 'PLAYING'
+  const groupLabel = device.isCoordinator
+    ? 'Koordinator'
+    : device.groupId
+      ? 'Folgelautsprecher'
+      : 'Einzelgerät'
+  return (
+    <li className={`sp-sonos-device${device.enabled ? '' : ' is-off'}`}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={device.enabled}
+        aria-label={`${device.name} ${device.enabled ? 'deaktivieren' : 'aktivieren'}`}
+        className={`sp-hub-switch${device.enabled ? ' is-on' : ''}`}
+        onClick={() => onToggle(device.uuid, !device.enabled)}
+      >
+        <span className="sp-hub-switch-knob" />
+      </button>
+      <div className="sp-sonos-meta">
+        <div className="sp-sonos-name" title={device.address}>
+          {device.name}
+        </div>
+        <div className="sp-sonos-sub">
+          {device.address} · {groupLabel}
+          {device.state ? ` · ${device.state}` : ''}
+        </div>
+      </div>
+      <label className="sp-sonos-volume">
+        <span>Volume</span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={draft}
+          disabled={!device.enabled}
+          onChange={(e) => setDraft(e.target.value)}
+          onPointerUp={commit}
+          onBlur={commit}
+          aria-label={`Lautstärke ${device.name}`}
+        />
+        <span>{draft}%</span>
+      </label>
+      <button
+        type="button"
+        className="sp-btn sp-btn--ghost"
+        disabled={!device.enabled}
+        onClick={() => onPlayPause(device)}
+        aria-label={`${device.name} ${playing ? 'pausieren' : 'abspielen'}`}
+      >
+        {playing ? <IconPause width={16} height={16} /> : <IconPlay width={16} height={16} />}
+      </button>
+      {device.groupId ? (
+        <button
+          type="button"
+          className="sp-btn sp-btn--ghost"
+          onClick={() => onUngroup(device.uuid)}
+          title="Gerät aus der Gruppe lösen"
+        >
+          Lösen
+        </button>
+      ) : null}
+    </li>
+  )
+}
+
+function SonosSection(props: Pick<Props, 'sonos' | 'onSonosDiscover' | 'onSonosToggle' | 'onSonosVolume' | 'onSonosPlayPause' | 'onSonosGroup' | 'onSonosUngroup' | 'onSonosStreamStart' | 'onSonosStreamStop' | 'onSonosAdd'>): React.JSX.Element {
+  const { sonos } = props
+  const [addressDraft, setAddressDraft] = useState('')
+  const enabledCount = sonos?.devices.filter((d) => d.enabled).length ?? 0
+  return (
+    <div className="sp-sonos">
+      <div className="sp-sonos-head">
+        <h3>Sonos-Lautsprecher (gruppiert)</h3>
+        <button type="button" className="sp-btn sp-btn--ghost" onClick={props.onSonosDiscover} disabled={!sonos}>
+          Geräte suchen
+        </button>
+        <button
+          type="button"
+          className="sp-btn sp-btn--ghost"
+          onClick={props.onSonosGroup}
+          disabled={!sonos || enabledCount === 0}
+          title="Alle aktivierten Geräte zu einer Gruppe verbinden"
+        >
+          Gruppe linken
+        </button>
+        {sonos?.streamRunning ? (
+          <button type="button" className="sp-btn sp-btn--ghost" onClick={props.onSonosStreamStop}>
+            Stream stoppen
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="sp-btn sp-hub-start"
+            onClick={props.onSonosStreamStart}
+            disabled={!sonos || enabledCount === 0 || !sonos.streamingSupported}
+            title={
+              sonos && !sonos.streamingSupported
+                ? 'Der Audio-Stream braucht die PipeWire-Hub-Quelle (nur Linux)'
+                : 'Hub-Master-Musik auf der Sonos-Gruppe abspielen'
+            }
+          >
+            <IconPlay width={16} height={16} /> Stream starten
+          </button>
+        )}
+      </div>
+      {sonos?.lastError ? <p className="sp-sonos-error">{sonos.lastError}</p> : null}
+      {sonos && !sonos.streamingSupported ? (
+        <p className="sp-hub-hint">
+          Sonos-Steuerung (Play, Volume, Gruppen) geht auf jeder Plattform – der Audio-Stream vom Hub-Master braucht
+          PipeWire und ist nur unter Linux verfügbar.
+        </p>
+      ) : null}
+      {sonos?.streamRunning ? (
+        <p className="sp-hub-hint">Stream läuft – die Musik vom Hub-Master wird auf der Sonos-Gruppe gespielt.</p>
+      ) : null}
+      {!sonos ? (
+        <p className="sp-hub-empty">Sonos-Geräte werden geladen …</p>
+      ) : sonos.devices.length === 0 ? (
+        <p className="sp-hub-empty">
+          Keine Sonos-Geräte gefunden. Gleiche Subnetz wie der Speaker? UPnP in der Sonos-App aktiviert (Account →
+          Privacy &amp; Security)? Alternativ unten die IP-Adresse eintragen.
+        </p>
+      ) : (
+        <ul className="sp-hub-outputs">
+          {sonos.devices.map((device) => (
+            <SonosRow
+              key={device.uuid}
+              device={device}
+              onToggle={props.onSonosToggle}
+              onVolume={props.onSonosVolume}
+              onPlayPause={props.onSonosPlayPause}
+              onUngroup={props.onSonosUngroup}
+            />
+          ))}
+        </ul>
+      )}
+      <div className="sp-sonos-add">
+        <input
+          type="text"
+          value={addressDraft}
+          placeholder="IP-Adresse eines Sonos-Geräts, z. B. 192.168.1.50"
+          onChange={(e) => setAddressDraft(e.target.value)}
+          aria-label="Sonos-IP-Adresse"
+        />
+        <button
+          type="button"
+          className="sp-btn sp-btn--ghost"
+          disabled={!sonos || !addressDraft.trim()}
+          onClick={() => {
+            props.onSonosAdd(addressDraft.trim())
+            setAddressDraft('')
+          }}
+        >
+          Hinzufügen
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function HubOverlay(props: Props): React.JSX.Element {
+  const { status, onClose, onStart, onStop, onToggle, onDelay, onDefault } = props
   const running = Boolean(status?.running)
   const isDefault = Boolean(status && status.defaultSink === status.masterSink)
   const unsupported = status?.supported === false
@@ -186,6 +383,19 @@ export function HubOverlay({ status, onClose, onStart, onStop, onToggle, onDelay
             ))}
           </ul>
         )}
+
+        <SonosSection
+          sonos={props.sonos}
+          onSonosDiscover={props.onSonosDiscover}
+          onSonosToggle={props.onSonosToggle}
+          onSonosVolume={props.onSonosVolume}
+          onSonosPlayPause={props.onSonosPlayPause}
+          onSonosGroup={props.onSonosGroup}
+          onSonosUngroup={props.onSonosUngroup}
+          onSonosStreamStart={props.onSonosStreamStart}
+          onSonosStreamStop={props.onSonosStreamStop}
+          onSonosAdd={props.onSonosAdd}
+        />
 
         <div className="sp-settings-shortcuts sp-hub-foot">
           <span>

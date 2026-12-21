@@ -13,7 +13,10 @@ export const MASTER_SINK_NAME = 'UltimateMaster'
 export function defaultConfig() {
   return {
     masterSink: MASTER_SINK_NAME,
-    outputs: {}
+    outputs: {},
+    // Sonos-Geräte je UDN (UUID ohne "uuid:"-Prefix): {name, address,
+    // descriptionUrl, services, enabled}. Machine-local wie der Rest.
+    sonos: {}
   }
 }
 
@@ -30,7 +33,8 @@ export function loadConfig(configPath) {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8'))
     return {
       masterSink: typeof parsed?.masterSink === 'string' ? parsed.masterSink : fallback.masterSink,
-      outputs: parsed?.outputs && typeof parsed.outputs === 'object' ? parsed.outputs : {}
+      outputs: parsed?.outputs && typeof parsed.outputs === 'object' ? parsed.outputs : {},
+      sonos: parsed?.sonos && typeof parsed.sonos === 'object' ? parsed.sonos : {}
     }
   } catch {
     return fallback

@@ -7,6 +7,7 @@ import {
   fadeSupported,
   isLinuxPlatform,
   isWindowsPlatform,
+  preloadPathFor,
   soloistApiKeyPathFor,
   soloistPathsFor,
   soloistRestartSupported,
@@ -90,5 +91,33 @@ describe('writeSecretFile', () => {
     writeSecretFile(winPath, 'secret\n', 'win32')
     assert.equal(readFileSync(winPath, 'utf8'), 'secret\n')
     t.diagnostic(`test dir ${dir}`)
+  })
+})
+
+describe('preloadPathFor', () => {
+  const mainDir = join('app', 'out', 'main')
+  const preloadDir = join(mainDir, '..', 'preload')
+
+  test('findet die von electron-vite emittierte index.mjs (type: module)', () => {
+    const exists = (p) => p === join(preloadDir, 'index.mjs')
+    assert.equal(preloadPathFor(mainDir, exists), join(preloadDir, 'index.mjs'))
+  })
+
+  test('fällt auf index.js zurück, wenn kein index.mjs existiert', () => {
+    const exists = (p) => p === join(preloadDir, 'index.js')
+    assert.equal(preloadPathFor(mainDir, exists), join(preloadDir, 'index.js'))
+  })
+
+  test('fällt auf index.cjs zurück, wenn weder .mjs noch .js existiert', () => {
+    const exists = (p) => p === join(preloadDir, 'index.cjs')
+    assert.equal(preloadPathFor(mainDir, exists), join(preloadDir, 'index.cjs'))
+  })
+
+  test('ohne vorhandenes Preload: Default auf index.mjs (aktueller Build-Output)', () => {
+    assert.equal(preloadPathFor(mainDir, () => false), join(preloadDir, 'index.mjs'))
+  })
+
+  test('bevorzugt index.mjs vor index.js', () => {
+    assert.equal(preloadPathFor(mainDir, () => true), join(preloadDir, 'index.mjs'))
   })
 })

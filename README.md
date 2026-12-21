@@ -49,6 +49,7 @@ Spotify-App / Handy ──► Spotify Jam ──► Spotify Soloist („Party Sc
 - [Karaoke & Songtexte](#karaoke--songtexte)
 - [Karaoke-Visuals & Audio-Analyse](#karaoke-visuals--audio-analyse)
 - [Audio-Hub](#audio-hub)
+- [Sonos](#sonos)
 - [Skip-Schutz & Fade](#skip-schutz--fade)
 - [Konfiguration, Dateien & Umgebungsvariablen](#konfiguration-dateien--umgebungsvariablen)
 - [Sicherheit & Privatsphäre](#sicherheit--privatsphäre)
@@ -68,6 +69,7 @@ Spotify-App / Handy ──► Spotify Jam ──► Spotify Soloist („Party Sc
 | **Karaoke-Visuals** | Fraktale, Figuren-Formationen und Mix-Szenen, Live-getrieben von Kick/Snare/Hat/Bass-Hold/Lead-Hold, Drop- und Phrasen-Erkennung, Beat-Grid-Clock mit BPM-Erkennung, vorzeichenbehaftetem Sync-Offset und Debug-Overlay (F1). |
 | **Audio-Visualizer** | 24-Bänder-Echtzeitvisualisierung als Hintergrund im Now-Playing- und Idle-Screen (abschaltbar). |
 | **Audio-Hub** | Virtuelle Senke `UltimateMaster`, per `pw-loopback` auf aktivierte Ausgänge kopiert; langsamster Ausgang (meist Bluetooth) gibt das Tempo vor, alle anderen werden verzögert. Bedienung per `H`-Panel oder CLI (`npm run hub`). |
+| **Sonos** | Sonos-Speaker im LAN werden per UPnP (SSDP/SOAP, ohne Cloud-Login) entdeckt, zu einer Gruppe gelinkt und spielen die Hub-Master-Musik als HTTP-Stream synchron ab; Volume/Play/Pause pro Gerät im `H`-Panel. Steuerung auf allen Plattformen, Stream nur unter Linux (PipeWire) — Details unter [Sonos](#sonos). |
 | **Skip-Schutz & Fade** | Externe (Jam-)Skips werden auf Wunsch automatisch zurückgerollt; autorisierter Host-Skip per Shortcut, optional PIN-geschützt; weicher Auto-Fade zwischen Songs (soft oder DJ-Modus). |
 | **Demo-Modus** | Komplett ohne Spotify testbar: Mock-Tracks, lokale Lyrics-Fixtures, Preview-Screens und Screenshot-Export. |
 
@@ -101,6 +103,7 @@ signierte Builds sind über die Umgebungsvariablen `WIN_CSC_LINK` /
 | Song-Fade | ⚠️ deaktiviert | Die Fade-Rampen steuern die Stream-Lautstärke per PipeWire/`pactl` (nur Linux) – unter Windows harte Songwechsel, in F1 entsprechend beschriftet |
 | Skip-Schutz | ✅ (ohne Stummschalten) | Guard-Logik ist plattformneutral; das stumme Rollback per `pactl` entfällt unter Windows, Navigation/Rollback selbst funktioniert |
 | Audio-Hub (`H`) | ❌ nur Linux | Braucht PipeWire (`pw-loopback`); unter Windows wird Soloist direkt aufs Standard-Gerät geroutet. Synchroner Multi-Output-Betrieb wäre nur mit Drittanbieter-Treibern (VB-Cable/VoiceMeeter) möglich. `npm run hub -- doctor` meldet `NOT SUPPORTED` statt zu scheitern |
+| Sonos | ✅ Steuerung / ⚠️ Stream nur Linux | Geräte werden per LAN-UPnP entdeckt und gesteuert (Play/Pause, Volume, Gruppen) — auch unter Windows. Der Hub-Master-Audiostream auf die Sonos-Gruppe braucht die PipeWire-Quelle (Linux) |
 | Soloist | ✅ verwaltet | Offizieller Windows-x64-Build wird bei Bedarf von Spotifys CDN nach `%LOCALAPPDATA%\soloist` geladen und von der App gestartet (API-Key in F1 hinterlegen, nie per Kommandozeile). Builds laufen 90 Tage – nach Ablauf „Soloist neu starten“ lädt neu. Alternativ WSL2-/Remote-Soloist per `ws://<host>:9090` in F1 eintragen |
 
 Auf macOS laufen Demo-Modus, Anzeige per Soloist-WebSocket und Lyrics;
@@ -108,6 +111,29 @@ Visualizer-Capture, Fade, Audio-Hub und die Soloist-Verwaltung sind
 dort (noch) nicht verfügbar (Ambient-Fallback). Details siehe
 [Installation](#installation), [Audio-Hub](#audio-hub) und
 [Grenzen & Roadmap](#grenzen--roadmap)).
+
+### ChromeOS (Linux-Container/Crostini)
+
+ChromeOS hat kein natives Electron-Build-Target — die App läuft dort
+über den **Linux-Container (Crostini)** und nutzt die Linux-Builds:
+
+1. Linux-Container in ChromeOS aktivieren (Einstellungen → Erweitert →
+   Linux-Entwicklungsumgebung).
+2. Die zur Gerätearchitektur passende **`.deb`-Datei** aus den Releases
+   herunterladen (x64 oder arm64 — fast alle Chromebooks sind arm64)
+   und per Rechtsklick → „Install with Linux“ installieren (bzw. `sudo apt
+   install ./UltimateSpotify-*.deb`). Die **AppImage**-Builds gehen im
+   Container oft nicht (kein FUSE) — die `.deb` ist der empfohlene Weg.
+3. App aus dem Linux-App-Menü starten.
+
+Was geht: Anzeige, Karaoke/Lyrics, Demo-Modus und die **Sonos-Steuerung**
+(Play/Volume/Gruppen per LAN-UPnP). Was geht nicht: der PipeWire-Audio-Hub,
+der Song-Fade und der Sonos-Audio-Stream (im Container kein
+PipeWire/pw-loopback — die App erkennt das per Probe und zeigt einen
+ehrlichen Hinweis statt zu scheitern), der verwaltete Soloist-Neustart
+(kein `systemd --user` im Container; Soloist ggf. manuell starten und
+per `ws://127.0.0.1:9090` in den Einstellungen verbinden) sowie der
+Pulse-Visualizer-Capture (Ambient-Fallback greift).
 
 ## Architektur
 
@@ -463,6 +489,49 @@ npm run hub -- default on                # System-Standardausgang über Ultimate
 npm run hub -- stop                      # alles stoppen, Master-Senke entfernen
 ```
 
+## Sonos
+
+Sonos-Speaker lassen sich **lokal per UPnP** steuern — dieselbe Schnittstelle,
+die auch die offizielle Sonos-App nutzt (SSDP-Discovery auf UDP 1900,
+SOAP-Aktionen auf TCP 1400). Kein Sonos-Cloud-Login nötig. Die Steuerung
+läuft in `hub/sonos.js` (natives UPnP ohne neue Abhängigkeit) und funktioniert
+auf **jeder Plattform**; nur das Streaming der Hub-Master-Musik auf die
+Speaker braucht die PipeWire-Quelle und ist Linux vorbehalten.
+
+**Ablauf:** Im Hub-Panel (`H`) Sonos-Sektion → „Geräte suchen“ → gewünschte
+Geräte aktivieren → „Gruppe linken“ verbindet sie zu einer Sonos-Gruppe →
+„Stream starten“ stellt die Master-Musik als HTTP-Stream bereit (ffmpeg
+kodiert `UltimateMaster.monitor` live als MP3) und spielt sie auf dem
+Gruppen-Koordinator ab; die Folgelautsprecher spielen Sonos-intern synchron
+mit. Lautstärke lässt sich pro Gerät im Panel regeln.
+
+**Voraussetzungen & Grenzen:**
+
+- Speaker und Rechner im **selben Subnetz** (Discovery nutzt Multicast;
+  bei getrennten VLANs ggf. die Gerät-IP im Panel manuell eintragen).
+- **UPnP-Steuerung aktiviert**: In der Sonos-App unter *Account → Privacy &
+  Security → UPnP* aktiviert sein — sonst antworten die Geräte mit Fehlern
+  (403) und die Steuerung schlägt fehl.
+- Der Stream ist ein HTTP-Live-Stream mit Netzwerkpufferung (Sekunden) —
+  er ist **nicht** sample-genau mit den lokalen PipeWire-Ausgängen synchron;
+  innerhalb der Sonos-Gruppe synchronisiert Sonos selbst.
+- Spotify-Inhalte laufen weiterhin über Soloist auf dem Rechner; der
+  Sonos-Stream transportiert das fertige Audiosignal (kein Cloud-URI-Play).
+
+```bash
+npm run hub -- sonos discover            # Speaker im LAN finden (SSDP)
+npm run hub -- sonos add 192.168.1.50    # Speaker per IP hinzufügen
+npm run hub -- sonos enable <gerät>      # Gerät für die Gruppe aktivieren
+npm run hub -- sonos volume <gerät> 30   # Lautstärke setzen
+npm run hub -- sonos group               # Aktivierte Geräte linken
+npm run hub -- sonos stream-start        # Master-Musik auf die Gruppe spielen (Linux, Ctrl-C stoppt)
+npm run hub -- sonos status              # Geräte, Volume, Gruppen anzeigen
+```
+
+Geräte-Cache (UUID, Name, IP) liegt machine-local in der Hub-Config
+(`hub.config.json`, gitignored) — siehe
+[Dateien & Umgebungsvariablen](#dateien--umgebungsvariablen).
+
 ## Skip-Schutz & Fade
 
 - **Jam-Skip-Guard:** Externe Skips (z. B. jemand skippt im Jam) werden auf
@@ -586,10 +655,14 @@ test/ · hub/test/    Node-Test-Suiten
 ## Grenzen & Roadmap
 
 - **Plattform:** Linux (PipeWire/PulseAudio) ist die Referenzplattform
-  (Audio-Hub, Fade). Der Windows-10/11-Build (x64) ist nativ lauffähig
+  (Audio-Hub, Fade), Builds für x64 **und arm64**. Der Windows-10/11-Build (x64) ist nativ lauffähig
   – Visualizer per WASAPI-Loopback, Soloist wird verwaltet installiert –
   mit den in der Windows-Matrix oben genannten Einschränkungen
-  (kein Audio-Hub, kein Fade). macOS bleibt Demo/Anzeige.
+  (kein Audio-Hub, kein Fade). macOS (x64 + arm64, unsigniert) bleibt
+  Demo/Anzeige. ChromeOS läuft über den Linux-Container (Crostini) mit
+  den arm64/x64-`.deb`-Builds — Anzeige, Karaoke, Demo und
+  Sonos-Steuerung funktionieren, PipeWire-Features degradieren ehrlich
+  (siehe [ChromeOS](#chromeos-linux-containercrostini)).
 - **Spotify Jam ohne API:** Es gibt keine offizielle Jam-API — der
   QR-Code nutzt den einmalig in den Einstellungen hinterlegten Share-Link.
 - **Soloist-Builds laufen nach 90 Tagen ab** (Exit-Code 10); das

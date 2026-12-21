@@ -3,6 +3,7 @@ import type {
   BridgeState,
   DisplayInfo,
   HubStatus,
+  SonosStatus,
   LyricsQuery,
   LyricsResult,
   PartyfyApi,
@@ -57,6 +58,25 @@ const api: PartyfyApi = {
     const listener = (_event: unknown, status: HubStatus): void => cb(status)
     ipcRenderer.on('hub:changed', listener)
     return () => ipcRenderer.removeListener('hub:changed', listener)
+  },
+  getSonosStatus: () => ipcRenderer.invoke('sonos:status') as Promise<SonosStatus>,
+  sonosDiscover: () => ipcRenderer.invoke('sonos:discover') as Promise<SonosStatus>,
+  sonosAdd: (address: string) => ipcRenderer.invoke('sonos:add', address) as Promise<SonosStatus>,
+  sonosSetEnabled: (uuid: string, enabled: boolean) =>
+    ipcRenderer.invoke('sonos:set-enabled', uuid, enabled) as Promise<SonosStatus>,
+  sonosSetVolume: (uuid: string, volume: number) =>
+    ipcRenderer.invoke('sonos:set-volume', uuid, volume) as Promise<SonosStatus>,
+  sonosPlay: (uuid?: string) => ipcRenderer.invoke('sonos:play', uuid) as Promise<SonosStatus>,
+  sonosPause: (uuid?: string) => ipcRenderer.invoke('sonos:pause', uuid) as Promise<SonosStatus>,
+  sonosStop: (uuid?: string) => ipcRenderer.invoke('sonos:stop', uuid) as Promise<SonosStatus>,
+  sonosGroup: () => ipcRenderer.invoke('sonos:group') as Promise<SonosStatus>,
+  sonosUngroup: (uuid: string) => ipcRenderer.invoke('sonos:ungroup', uuid) as Promise<SonosStatus>,
+  sonosStreamStart: () => ipcRenderer.invoke('sonos:stream-start') as Promise<SonosStatus>,
+  sonosStreamStop: () => ipcRenderer.invoke('sonos:stream-stop') as Promise<SonosStatus>,
+  onSonosChanged: (cb) => {
+    const listener = (_event: unknown, status: SonosStatus): void => cb(status)
+    ipcRenderer.on('sonos:changed', listener)
+    return () => ipcRenderer.removeListener('sonos:changed', listener)
   },
   onVisualizerLevels: (cb) => {
     const listener = (_event: unknown, levels: number[]): void => cb(levels)

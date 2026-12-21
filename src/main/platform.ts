@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { homedir } from 'os'
 import type { HubStatus } from '../shared/types'
@@ -142,4 +142,26 @@ export function soloistApiKeyPathFor(
   }
   const dataHome = env.XDG_DATA_HOME || join(home, '.local', 'share')
   return join(dataHome, 'soloist', 'credentials', 'api_key')
+}
+
+/**
+ * Pfad zum Preload-Skript relativ zum Main-Verzeichnis (`out/main`).
+ *
+ * electron-vite emittiert das Preload mit `"type": "module"` als
+ * `index.mjs` – ein hartcodiertes `index.js` existiert im gepackten
+ * Build (app.asar / Windows-Installer) nicht und das Preload wurde
+ * nie geladen (`window.partyfy` blieb undefiniert). Daher wird die
+ * tatsächlich vorhandene Datei gesucht; Fallback ist der aktuelle
+ * Build-Output `index.mjs`.
+ */
+export function preloadPathFor(
+  mainDir: string,
+  fileExists: (path: string) => boolean = existsSync
+): string {
+  const preloadDir = join(mainDir, '..', 'preload')
+  for (const name of ['index.mjs', 'index.js', 'index.cjs']) {
+    const candidate = join(preloadDir, name)
+    if (fileExists(candidate)) return candidate
+  }
+  return join(preloadDir, 'index.mjs')
 }

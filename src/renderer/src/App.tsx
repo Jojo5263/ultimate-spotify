@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import type { BridgeState, HubStatus, PlaybackSnapshot, QueueEntry, Settings, TrackInfo } from '@shared/types'
+import type { BridgeState, HubStatus, PlaybackSnapshot, QueueEntry, Settings, SonosStatus, TrackInfo } from '@shared/types'
 import { usePartyfy } from './hooks/usePartyfy'
 import { useDemoState } from './hooks/useDemoState'
 import { useCoverPalette } from './hooks/useCoverPalette'
@@ -64,6 +64,7 @@ export default function App(): React.JSX.Element {
   const [karaokeOpen, setKaraokeOpen] = useState(false)
   const [hubOpen, setHubOpen] = useState(false)
   const [hubStatus, setHubStatus] = useState<HubStatus | null>(null)
+  const [sonosStatus, setSonosStatus] = useState<SonosStatus | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   useEffect(() => {
     let alive = true
@@ -169,15 +170,40 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => window.partyfy.onHubChanged((s) => setHubStatus(s)), [])
 
+  const refreshSonos = useCallback(async () => {
+    if (!window.partyfy) return
+    try {
+      setSonosStatus(await window.partyfy.getSonosStatus())
+    } catch {
+      // Statusabfrage ist nicht kritisch; die Sonos-Sektion zeigt dann den Ladezustand.
+    }
+  }, [])
+
   useEffect(() => {
-    if (hubOpen) void refreshHub()
-  }, [hubOpen, refreshHub])
+    if (!window.partyfy) return undefined
+    return window.partyfy.onSonosChanged((s) => setSonosStatus(s))
+  }, [])
+
+  useEffect(() => {
+    if (hubOpen) {
+      void refreshHub()
+      void refreshSonos()
+    }
+  }, [hubOpen, refreshHub, refreshSonos])
 
   const hubAction = async (fn: () => Promise<HubStatus>): Promise<void> => {
     try {
       setHubStatus(await fn())
     } catch (err) {
       console.warn('[partyfy] hub action failed', err)
+    }
+  }
+
+  const sonosAction = async (fn: () => Promise<SonosStatus>): Promise<void> => {
+    try {
+      setSonosStatus(await fn())
+    } catch (err) {
+      console.warn('[partyfy] sonos action failed', err)
     }
   }
 
@@ -465,6 +491,20 @@ export default function App(): React.JSX.Element {
             onToggle={(sink, enabled) => void hubAction(() => window.partyfy.hubSetEnabled(sink, enabled))}
             onDelay={(sink, ms) => void hubAction(() => window.partyfy.hubSetDelay(sink, ms))}
             onDefault={(on) => void hubAction(() => window.partyfy.hubSetDefault(on))}
+            sonos={sonosStatus}
+            onSonosDiscover={() => void sonosAction(() => window.partyfy.sonosDiscover())}
+            onSonosToggle={(uuid, enabled) => void sonosAction(() => window.partyfy.sonosSetEnabled(uuid, enabled))}
+            onSonosVolume={(uuid, volume) => void sonosAction(() => window.partyfy.sonosSetVolume(uuid, volume))}
+            onSonosPlayPause={(device) =>
+              void sonosAction(() =>
+                device.state === 'PLAYING' ? window.partyfy.sonosPause(device.uuid) : window.partyfy.sonosPlay(device.uuid)
+              )
+            }
+            onSonosGroup={() => void sonosAction(() => window.partyfy.sonosGroup())}
+            onSonosUngroup={(uuid) => void sonosAction(() => window.partyfy.sonosUngroup(uuid))}
+            onSonosStreamStart={() => void sonosAction(() => window.partyfy.sonosStreamStart())}
+            onSonosStreamStop={() => void sonosAction(() => window.partyfy.sonosStreamStop())}
+            onSonosAdd={(address) => void sonosAction(() => window.partyfy.sonosAdd(address))}
           />
         ) : null}
       </AnimatePresence>
