@@ -9,7 +9,8 @@ import {
   session,
   Menu
 } from 'electron'
-import { autoUpdater } from 'electron-updater'
+import electronUpdater from 'electron-updater'
+const { autoUpdater } = electronUpdater
 import { dirname, join } from 'path'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
