@@ -172,16 +172,28 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
     }
   }
 
+  const platform = window.partyfy?.platform
   const hubLine = !hubStatus
     ? 'Status wird geladen …'
-    : `${hubStatus.running ? 'Läuft' : 'Gestoppt'} · ${hubStatus.outputs.filter((o) => o.enabled).length} Ausgang/Ausgänge aktiv · Standard: ${hubStatus.defaultSink ?? '—'}`
+    : hubStatus.supported === false
+      ? (hubStatus.unsupportedReason ?? 'Audio-Hub auf dieser Plattform nicht verfügbar (nur Linux/PipeWire).')
+      : `${hubStatus.running ? 'Läuft' : 'Gestoppt'} · ${hubStatus.outputs.filter((o) => o.enabled).length} Ausgang/Ausgänge aktiv · Standard: ${hubStatus.defaultSink ?? '—'}`
 
   const save = async (): Promise<void> => {
     if (saving) return
     setSaving(true)
     try {
       if (soloistKeyDraft.trim()) {
-        await window.partyfy.setSoloistKey(soloistKeyDraft.trim())
+        try {
+          const status = await window.partyfy.setSoloistKey(soloistKeyDraft.trim())
+          setSoloistKeyConfigured(status.configured)
+          setSoloistKeyDraft('')
+        } catch (err) {
+          setRestartMsg(
+            `API-Key konnte nicht gespeichert werden: ${err instanceof Error ? err.message : String(err)}`
+          )
+          return
+        }
       }
       const next = await window.partyfy.setSettings({
         ...draft,
@@ -961,8 +973,20 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               onChange={(e) => setSoloistKeyDraft(e.target.value)}
             />
             <div className="sp-field-hint">
-              Wird lokal in <code>~/.local/share/soloist/credentials/api_key</code> gespeichert (0600), nie im Repo.
-              Nach dem Ändern Soloist neu starten.
+              {platform === 'win32' ? (
+                <>
+                  Wird lokal unter <code>%LOCALAPPDATA%\soloist\data\credentials\api_key</code> gespeichert, nie im
+                  Repo. Beim Speichern lädt die App den offiziellen Soloist-Windows-Build (soloist.exe) nach{' '}
+                  <code>%LOCALAPPDATA%\soloist</code> und startet ihn über „Soloist neu starten“. Builds laufen 90
+                  Tage – danach hier erneut neu starten (lädt dann neu). Für WSL2/Remote-Soloist oben einfach die
+                  WebSocket-Adresse (<code>ws://&lt;host&gt;:9090</code>) eintragen.
+                </>
+              ) : (
+                <>
+                  Wird lokal in <code>~/.local/share/soloist/credentials/api_key</code> gespeichert (0600), nie im
+                  Repo. Nach dem Ändern Soloist neu starten.
+                </>
+              )}
             </div>
             <div className="sp-settings-row-actions">
               <button type="button" className="sp-btn sp-btn--ghost" onClick={() => void restartSoloist()} disabled={restarting}>
@@ -992,7 +1016,13 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             />
             <span>
               <b>Audio-Visualizer</b>
-              <span className="sp-field-hint">Pulsierende Balken als Hintergrund passend zur Musik (Now Playing und Idle). Liefert auch die Live-Daten für die Karaoke-Visuals.</span>
+              <span className="sp-field-hint">
+                Pulsierende Balken als Hintergrund passend zur Musik (Now Playing und Idle). Liefert auch die
+                Live-Daten für die Karaoke-Visuals.
+                {platform === 'win32'
+                  ? ' Unter Windows wird das System-Audio per WASAPI-Loopback aufgenommen (kein Treiber nötig); ohne Gerät greift der Ambient-Fallback.'
+                  : ''}
+              </span>
             </span>
           </label>
 
@@ -1047,6 +1077,13 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             </div>
             <div className="sp-field-hint">
               Sanft: weich aus- und einblenden. DJ-Blend: Outro bleibt lange präsent, harter Cut in den nächsten Song.
+              {platform !== 'linux' ? (
+                <>
+                  {' '}
+                  <b>Unter Windows/macOS ist der Fade deaktiviert</b> (die Lautstärke-Steuerung nutzt
+                  PipeWire/pactl) – es wird hart zum nächsten Song gesprungen.
+                </>
+              ) : null}
             </div>
           </div>
 

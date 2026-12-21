@@ -13,6 +13,7 @@
   "main": "./out/main/index.js",
   "author": "Joshua",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "electron-vite dev -- --no-sandbox --disable-dev-shm-usage --enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist",
     "build": "electron-vite build",
@@ -20,8 +21,8 @@
     "app:windowed": "bash scripts/start-display.sh --windowed",
     "app:demo": "bash scripts/start-display.sh --demo --windowed",
     "hub": "node hub/cli.js",
-    "test:hub": "node --test hub/test/",
-    "test": "node --test test/ hub/test/",
+    "test:hub": "node --test hub/test/*.js",
+    "test": "node --test test/*.js hub/test/*.js",
     "typecheck": "tsc --noEmit",
     "dist": "npm run build && electron-builder --publish never",
     "dist:linux": "npm run build && electron-builder --linux --publish never",
@@ -69,11 +70,22 @@
       "gatekeeperAssess": false
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true
     },
     "nsis": {
       "oneClick": false,
@@ -102,6 +114,7 @@
   },
   "dependencies": {
     "@fontsource-variable/figtree": "^5.3.1",
+    "electron-updater": "^6.8.11",
     "framer-motion": "^15.0.3",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

@@ -8,6 +8,8 @@ type Props = {
 }
 
 export function SoloistOffline({ soloistUrl, error, onOpenHowTo }: Props): React.JSX.Element {
+  const platform = window.partyfy?.platform
+  const systemName = platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : null
   return (
     <div className="sp-center">
       <div className="sp-center-bg sp-center-bg--error" aria-hidden />
@@ -26,7 +28,23 @@ export function SoloistOffline({ soloistUrl, error, onOpenHowTo }: Props): React
           Der lokale Spotify-Soloist-Dienst unter <b>{soloistUrl}</b> ist nicht erreichbar. Der Schirm versucht es
           automatisch weiter, sobald der Dienst läuft.
         </p>
-        <div className="sp-code-block">systemctl --user start soloist.service</div>
+        {platform === 'win32' ? (
+          <p className="sp-center-lead">
+            Unter Windows richtet die App Soloist selbst ein: In den Einstellungen (F1) den API-Key
+            hinterlegen – dann wird der offizielle Windows-Build nach <b>%LOCALAPPDATA%\soloist</b> geladen
+            und über <b>„Soloist neu starten“</b> gestartet. Alternativ eine Soloist-Instanz in WSL2 oder auf
+            einem anderen Rechner per <b>ws://&lt;host&gt;:9090</b> in F1 eintragen – oder zum Ausprobieren den{' '}
+            <b>Demo-Modus</b> aktivieren.
+          </p>
+        ) : systemName ? (
+          <p className="sp-center-lead">
+            Unter {systemName} startet Soloist nicht per systemd: Bitte den Soloist-Build für {systemName} so
+            starten, dass die WebSocket-API unter der oben genannten Adresse lauscht – oder zum Ausprobieren den{' '}
+            <b>Demo-Modus</b> in den Einstellungen (F1) aktivieren.
+          </p>
+        ) : (
+          <div className="sp-code-block">systemctl --user start soloist.service</div>
+        )}
         {error ? <div className="sp-offline-error">{error}</div> : null}
       </div>
 

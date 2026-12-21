@@ -35,6 +35,7 @@ Spotify-App / Handy ──► Spotify Jam ──► Spotify Soloist („Party Sc
 
 - [Features im Überblick](#features-im-überblick)
 - [Downloads](#downloads)
+  - [Windows 10/11: was geht, was nicht](#windows-1011-was-geht-was-nicht)
 - [Architektur](#architektur)
 - [Voraussetzungen](#voraussetzungen)
 - [Installation](#installation)
@@ -82,9 +83,29 @@ Vorgefertigte Builds gibt es unter
 | Windows | NSIS-Installer (`.exe`) und Portable-EXE (ohne Installation) |
 | macOS (Apple Silicon) | DMG und ZIP |
 
-Alle Builds sind unsigniert. Auf Windows/macOS laufen Demo-Modus, Anzeige
-per Soloist-WebSocket und Lyrics; Audio-Hub, PipeWire-Capture und die
-Soloist-Installation sind Linux-spezifisch (siehe
+Alle Builds sind unsigniert. Auf Windows zeigt deshalb SmartScreen beim
+ersten Start ggf. „Windows hat den PC geschützt“ – einfach auf
+**„Weitere Informationen“ → „Trotzdem ausführen“** klicken (alternativ:
+Rechtsklick auf die EXE → Eigenschaften → „Zulassen“ anhaken). Das ist
+kein Fehler, sondern die Folge des fehlenden Code-Signing-Zertifikats;
+signierte Builds sind über die Umgebungsvariablen `WIN_CSC_LINK` /
+`WIN_CSC_KEY_PASSWORD` in der CI möglich.
+
+### Windows 10/11: was geht, was nicht
+
+| Feature | Windows 10/11 | Begründung / Fallback |
+| --- | --- | --- |
+| Installer & Portable | ✅ nativ | NSIS-x64 (Installationsverzeichnis wählbar, Deinstaller, Desktop-/Startmenü-Verknüpfung) und Portable-EXE; CI-Smoke-Test installiert, startet und deinstalliert bei jedem Build |
+| Anzeige, Karaoke, Lyrics, Demo | ✅ nativ | Soloist-WebSocket, Lyrics-Pipeline und alle Visuals wie unter Linux |
+| Audio-Visualizer (24 Bänder) | ✅ WASAPI-Loopback | Electron-Loopback-Capture des Standard-Ausgabegeräts (kein Treiber nötig); Sync-Debug zeigt `LIVE · WASAPI`. Ohne Audio-Gerät greift der Ambient-Fallback |
+| Song-Fade | ⚠️ deaktiviert | Die Fade-Rampen steuern die Stream-Lautstärke per PipeWire/`pactl` (nur Linux) – unter Windows harte Songwechsel, in F1 entsprechend beschriftet |
+| Skip-Schutz | ✅ (ohne Stummschalten) | Guard-Logik ist plattformneutral; das stumme Rollback per `pactl` entfällt unter Windows, Navigation/Rollback selbst funktioniert |
+| Audio-Hub (`H`) | ❌ nur Linux | Braucht PipeWire (`pw-loopback`); unter Windows wird Soloist direkt aufs Standard-Gerät geroutet. Synchroner Multi-Output-Betrieb wäre nur mit Drittanbieter-Treibern (VB-Cable/VoiceMeeter) möglich. `npm run hub -- doctor` meldet `NOT SUPPORTED` statt zu scheitern |
+| Soloist | ✅ verwaltet | Offizieller Windows-x64-Build wird bei Bedarf von Spotifys CDN nach `%LOCALAPPDATA%\soloist` geladen und von der App gestartet (API-Key in F1 hinterlegen, nie per Kommandozeile). Builds laufen 90 Tage – nach Ablauf „Soloist neu starten“ lädt neu. Alternativ WSL2-/Remote-Soloist per `ws://<host>:9090` in F1 eintragen |
+
+Auf macOS laufen Demo-Modus, Anzeige per Soloist-WebSocket und Lyrics;
+Visualizer-Capture, Fade, Audio-Hub und die Soloist-Verwaltung sind
+dort (noch) nicht verfügbar (Ambient-Fallback). Details siehe
 [Installation](#installation), [Audio-Hub](#audio-hub) und
 [Grenzen & Roadmap](#grenzen--roadmap)).
 
@@ -552,7 +573,8 @@ test/ · hub/test/    Node-Test-Suiten
 
 | Problem | Vorgehen |
 | --- | --- |
-| **„Soloist offline“ / kein Gerät in Spotify** | `systemctl --user status soloist.service`, `journalctl --user -u soloist -n 50`. Läuft der Dienst? WebSocket auf `127.0.0.1:9090` erreichbar (`ss -tlnp \| grep 9090`)? In Spotify **Party Screen** als Ausgabe wählen. Läuft der Build ab (90 Tage), `bash scripts/setup-soloist.sh --force` ausführen. |
+| **„Soloist offline“ / kein Gerät in Spotify** | `systemctl --user status soloist.service`, `journalctl --user -u soloist -n 50`. Läuft der Dienst? WebSocket auf `127.0.0.1:9090` erreichbar (`ss -tlnp \| grep 9090`)? In Spotify **Party Screen** als Ausgabe wählen. Läuft der Build ab (90 Tage), `bash scripts/setup-soloist.sh --force` ausführen. **Windows:** In F1 API-Key hinterlegen und „Soloist neu starten“ drücken (lädt den offiziellen Build nach `%LOCALAPPDATA%\soloist`, nach 90 Tagen einfach erneut neu starten) – oder eine WSL2-/Remote-Adresse `ws://<host>:9090` in F1 eintragen. |
+| **Windows: SmartScreen / „unbekannter Herausgeber“** | Build ist unsigniert: „Weitere Informationen“ → „Trotzdem ausführen“ (oder EXE-Eigenschaften → „Zulassen“). Kein Defekt der Datei. |
 | **Visuals reagieren nicht / „QUIET“** | Debug-Overlay aktivieren (`F1` → Karaoke-Visuals → Sync-Debug): Kommt Audio an (RMS/Peak, Quelle `LIVE`)? Liegt der Monitor-Pegel nur sehr niedrig, greift der Auto-Gain — dann ggf. Sink-Lautstärke erhöhen. `CLIP` bedeutet Übersteuerung am Eingang (leiser stellen). Ohne Live-Frames läuft nur der Ambient-Fallback. |
 | **Nur Kick, keine Snare/Hat** | Debug-LEDs `SNARE`/`HAT` im Overlay prüfen. Snare/Hat brauchen echte Transienten (siehe [Audio-Analyse](#karaoke-visuals--audio-analyse)); leise oder stark komprimierte Quellen zeigen weniger. Kein „Nur Beat-Grid“-Filter aktiv? |
 | **Texte falsch oder fehlen** | Karaoke öffnen → „Erneut suchen“ (umgeht Cache). Passt der falsche Kandidat, manuell pinnen (Kandidaten existieren per IPC/API). Dauerhaft versetzt? Lyrics-Offset per `,`/`.` bzw. pro-Track-Offset. Provider-Ausfälle isoliert die Pipeline; Keys für Musixmatch/Genius sind optional (`.env.example`). |
@@ -563,9 +585,11 @@ test/ · hub/test/    Node-Test-Suiten
 
 ## Grenzen & Roadmap
 
-- **Plattform:** Linux mit PipeWire/PulseAudio. Audio-Hub und Visualizer
-  setzen `pactl`/`pw-loopback`/`ffmpeg` voraus; ein nativer Windows/macOS-
-  Build ist nicht vorgesehen.
+- **Plattform:** Linux (PipeWire/PulseAudio) ist die Referenzplattform
+  (Audio-Hub, Fade). Der Windows-10/11-Build (x64) ist nativ lauffähig
+  – Visualizer per WASAPI-Loopback, Soloist wird verwaltet installiert –
+  mit den in der Windows-Matrix oben genannten Einschränkungen
+  (kein Audio-Hub, kein Fade). macOS bleibt Demo/Anzeige.
 - **Spotify Jam ohne API:** Es gibt keine offizielle Jam-API — der
   QR-Code nutzt den einmalig in den Einstellungen hinterlegten Share-Link.
 - **Soloist-Builds laufen nach 90 Tagen ab** (Exit-Code 10); das

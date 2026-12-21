@@ -46,8 +46,14 @@ export type FadeMode = 'soft' | 'dj'
 
 type Phase = 'idle' | 'fading-out' | 'fading-in'
 
-/** Findet die Sink-Input-ID des Spotify-Streams (für Fade + Rollback-Mute). */
-export async function findSpotifyStreamId(): Promise<number | null> {
+/**
+ * Findet die Sink-Input-ID des Spotify-Streams (für Fade + Rollback-Mute).
+ * Nur Linux: unter Windows/macOS wird `pactl` gar nicht erst aufgerufen.
+ */
+export async function findSpotifyStreamId(
+  platform: NodeJS.Platform = process.platform
+): Promise<number | null> {
+  if (platform !== 'linux') return null
   try {
     const out = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
     for (const block of out.split(/\n(?=Sink Input #)/)) {
@@ -63,7 +69,11 @@ export async function findSpotifyStreamId(): Promise<number | null> {
   return null
 }
 
-export async function getStreamVolumeFraction(streamId: number): Promise<number | null> {
+export async function getStreamVolumeFraction(
+  streamId: number,
+  platform: NodeJS.Platform = process.platform
+): Promise<number | null> {
+  if (platform !== 'linux') return null
   try {
     const out = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
     for (const block of out.split(/\n(?=Sink Input #)/)) {
@@ -78,7 +88,12 @@ export async function getStreamVolumeFraction(streamId: number): Promise<number 
   return null
 }
 
-export async function setStreamVolumeFraction(streamId: number, fraction: number): Promise<void> {
+export async function setStreamVolumeFraction(
+  streamId: number,
+  fraction: number,
+  platform: NodeJS.Platform = process.platform
+): Promise<void> {
+  if (platform !== 'linux') return
   const raw = Math.max(0, Math.min(65536, Math.round(65536 * fraction)))
   try {
     await execFileAsync('pactl', ['set-sink-input-volume', String(streamId), String(raw)])
@@ -109,22 +124,34 @@ export class FadeService {
   private readonly getState: () => BridgeState | null
   private readonly sendNext: () => void
   private readonly sendSkipNext: () => void
+  private readonly platform: NodeJS.Platform
 
   constructor(deps: {
     getState: () => BridgeState | null
     sendNext: () => void
     sendSkipNext: () => void
+    /** Plattform fürs Linux-Gate (Default: aktuelle Plattform, injizierbar für Tests). */
+    platform?: NodeJS.Platform
   }) {
     this.getState = deps.getState
     this.sendNext = deps.sendNext
     this.sendSkipNext = deps.sendSkipNext
+    this.platform = deps.platform ?? process.platform
+  }
+
+  /** Ob Lautstärke-Fades auf dieser Plattform unterstützt werden (nur Linux). */
+  get supported(): boolean {
+    return this.platform === 'linux'
   }
 
   configure(enabled: boolean, fadeSec: number, mode: FadeMode = 'soft'): void {
-    this.enabled = enabled
+    // Fade-Rampen steuern die Stream-Lautstärke per `pactl` – nur Linux.
+    // Auf Windows/macOS bleibt der Fade aus (harte Songwechsel statt Fade).
+    const effective = enabled && this.platform === 'linux'
+    this.enabled = effective
     this.fadeMs = Math.max(1000, Math.min(8000, Math.round(fadeSec * 1000)))
     this.mode = mode
-    if (enabled) this.startLoop()
+    if (effective) this.startLoop()
     else this.stopLoop()
   }
 
@@ -160,13 +187,13 @@ export class FadeService {
 
 
   private async getStreamFraction(streamId: number): Promise<number | null> {
-    return getStreamVolumeFraction(streamId)
+    return getStreamVolumeFraction(streamId, this.platform)
   }
 
   private async applyVolume(fraction: number): Promise<void> {
     if (this.streamId === null) return
     this.expectedFraction = fraction
-    await setStreamVolumeFraction(this.streamId, fraction)
+    await setStreamVolumeFraction(this.streamId, fraction, this.platform)
   }
 
   /** Manueller Eingriff des Nutzers erkennen (Pegel != Sollpegel). */
@@ -246,7 +273,7 @@ export class FadeService {
       (state.queue?.upcoming.length ?? 0) > 0 || pb.repeat === 'context' || pb.repeat === 'track'
     if (!hasNext) return
 
-    const streamId = await findSpotifyStreamId()
+    const streamId = await findSpotifyStreamId(this.platform)
     if (streamId === null) return
     const current = await this.getStreamFraction(streamId)
     if (current === null) return

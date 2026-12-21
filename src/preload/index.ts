@@ -12,6 +12,7 @@ import type {
 } from '../shared/types'
 
 const api: PartyfyApi = {
+  platform: process.platform,
   getState: () => ipcRenderer.invoke('state:get') as Promise<BridgeState>,
   getFlags: () => ipcRenderer.invoke('flags:get') as Promise<RuntimeFlags>,
   onState: (cb) => {
@@ -39,8 +40,10 @@ const api: PartyfyApi = {
   getLyricsOffsetMs: (trackId) => ipcRenderer.invoke('lyrics:get-offset', trackId) as Promise<number>,
   setLyricsOffsetMs: (trackId, offsetMs) =>
     ipcRenderer.invoke('lyrics:set-offset', trackId, offsetMs) as Promise<number>,
-  getSoloistKeyStatus: () => ipcRenderer.invoke('soloist:key-status') as Promise<{ configured: boolean }>,
-  setSoloistKey: (key: string) => ipcRenderer.invoke('soloist:set-key', key) as Promise<{ configured: boolean }>,
+  getSoloistKeyStatus: () =>
+    ipcRenderer.invoke('soloist:key-status') as Promise<{ configured: boolean; path: string }>,
+  setSoloistKey: (key: string) =>
+    ipcRenderer.invoke('soloist:set-key', key) as Promise<{ configured: boolean; path: string }>,
   restartSoloist: () =>
     ipcRenderer.invoke('soloist:restart') as Promise<{ ok: boolean; error?: string }>,
   getHubStatus: () => ipcRenderer.invoke('hub:status') as Promise<HubStatus>,
@@ -60,6 +63,7 @@ const api: PartyfyApi = {
     ipcRenderer.on('visualizer:levels', listener)
     return () => ipcRenderer.removeListener('visualizer:levels', listener)
   },
+  sendVisualizerPcm: (data) => ipcRenderer.send('visualizer:pcm', data),
   onVisualizerFrame: (cb) => {
     const listener = (_event: unknown, frame: import('../shared/types').VisualizerFrame): void => cb(frame)
     ipcRenderer.on('visualizer:frame', listener)

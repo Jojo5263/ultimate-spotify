@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { djOutFraction, fadeFraction, smoothstep } from '../src/main/fade.ts'
+import {
+  FadeService,
+  djOutFraction,
+  fadeFraction,
+  findSpotifyStreamId,
+  getStreamVolumeFraction,
+  setStreamVolumeFraction,
+  smoothstep
+} from '../src/main/fade.ts'
 
 describe('smoothstep', () => {
   test('endpoints and midpoint', () => {
@@ -56,5 +64,35 @@ describe('djOutFraction', () => {
       assert.ok(v <= prev, `not monotonic at ${i / 20}`)
       prev = v
     }
+  })
+})
+
+describe('platform gate (Windows/macOS ohne pactl)', () => {
+  test('volume helpers are no-ops off Linux', async () => {
+    assert.equal(await findSpotifyStreamId('win32'), null)
+    assert.equal(await findSpotifyStreamId('darwin'), null)
+    assert.equal(await getStreamVolumeFraction(7, 'win32'), null)
+    // darf weder werfen noch pactl aufrufen (kein pactl unter Windows nötig)
+    await setStreamVolumeFraction(7, 0.5, 'win32')
+    await setStreamVolumeFraction(7, 0.5, 'darwin')
+  })
+
+  test('FadeService.supported ist nur unter Linux true', () => {
+    const deps = { getState: () => null, sendNext: () => {}, sendSkipNext: () => {} }
+    assert.equal(new FadeService({ ...deps, platform: 'linux' }).supported, true)
+    assert.equal(new FadeService({ ...deps, platform: 'win32' }).supported, false)
+    assert.equal(new FadeService({ ...deps, platform: 'darwin' }).supported, false)
+  })
+
+  test('configure(true) startet auf win32 keine Loop', () => {
+    const svc = new FadeService({
+      getState: () => null,
+      sendNext: () => {},
+      sendSkipNext: () => {},
+      platform: 'win32'
+    })
+    svc.configure(true, 4)
+    assert.equal(svc.supported, false)
+    svc.shutdown()
   })
 })

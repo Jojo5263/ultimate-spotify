@@ -17,6 +17,11 @@ import { Pairing } from './screens/Pairing'
 import { SoloistOffline } from './screens/SoloistOffline'
 import { SettingsOverlay } from './screens/SettingsOverlay'
 import { HowToModal } from './components/HowToModal'
+import {
+  ensureSystemAudioCapture,
+  stopSystemAudioCapture,
+  systemAudioCaptureNeeded
+} from './visuals/systemAudioCapture'
 
 const DEMO_JAM_URL = 'https://spotify.link/partyfy-demo-jam'
 
@@ -35,8 +40,25 @@ function matchesChord(e: KeyboardEvent, chord: string): boolean {
 
 const EMPTY_QUEUE: { previous: QueueEntry[]; upcoming: QueueEntry[] } = { previous: [], upcoming: [] }
 
+// Windows: System-Audio (WASAPI-Loopback) für den Visualizer aufnehmen,
+// solange Visualizer/Karaoke-Visuals aktiv sind. Fehler (kein Gerät)
+// bedeuten nur Ambient-Fallback im Renderer – kein Crash.
+function useWindowsSystemAudioCapture(settings: Settings | null): void {
+  useEffect(() => {
+    if (window.partyfy?.platform !== 'win32') return
+    if (systemAudioCaptureNeeded(settings)) {
+      void ensureSystemAudioCapture().catch((err) => {
+        console.warn('[partyfy] WASAPI-Loopback nicht verfügbar – Ambient-Fallback', err)
+      })
+    } else {
+      stopSystemAudioCapture()
+    }
+  }, [settings])
+}
+
 export default function App(): React.JSX.Element {
   const { state, settings } = usePartyfy()
+  useWindowsSystemAudioCapture(settings)
   const [showSettings, setShowSettings] = useState(false)
   const [showHowTo, setShowHowTo] = useState(false)
   const [karaokeOpen, setKaraokeOpen] = useState(false)

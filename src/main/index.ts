@@ -1,12 +1,35 @@
-import { app, BrowserWindow, ipcMain, powerSaveBlocker, screen, Menu } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  desktopCapturer,
+  dialog,
+  ipcMain,
+  powerSaveBlocker,
+  screen,
+  session,
+  Menu
+} from 'electron'
+import { autoUpdater } from 'electron-updater'
 import { dirname, join } from 'path'
-import { homedir } from 'os'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 
 const execFileAsync = promisify(execFile)
 import { createHubController, type HubController } from '../../hub/controller.js'
+import {
+  isLinuxPlatform,
+  isWindowsPlatform,
+  soloistApiKeyPathFor,
+  soloistRestartSupported,
+  unsupportedHubStatus,
+  writeSecretFile
+} from './platform'
+import {
+  WindowsSoloistService,
+  isLocalSoloistUrl,
+  soloistWsAddrFromUrl
+} from './soloistWindows'
 import { SoloistBridge } from './soloist'
 import { FadeService, findSpotifyStreamId, getStreamVolumeFraction, setStreamVolumeFraction } from './fade'
 import { SkipService, type SkipGuardSettings, type SkipResult } from './skipGuard'
@@ -37,9 +60,9 @@ const DEFAULT_SETTINGS: Settings = {
   tickerText: '',
   demo: false,
   displayId: null,
-  blur: 48,
+  blur: 42,
   lyricOffsetMs: 0,
-  karaokeMode: 'precise',
+  karaokeMode: 'line',
   visualizerEnabled: true,
   karaokeVisualsEnabled: true,
   visualMode: 'auto',
@@ -73,7 +96,7 @@ const DEFAULT_SETTINGS: Settings = {
   visualDrosteDirection: 'in',
   visualFigureSet: '',
   mainLyricsEnabled: true,
-  autoFadeEnabled: true,
+  autoFadeEnabled: false,
   autoFadeSec: 4,
   autoFadeMode: 'soft',
   jamSkipGuardEnabled: true,
@@ -104,6 +127,7 @@ let settings: Settings = { ...DEFAULT_SETTINGS }
 let mainWindow: BrowserWindow | null = null
 let bridge: SoloistBridge | null = null
 let hub: HubController | null = null
+let windowsSoloist: WindowsSoloistService | null = null
 let visualizer: VisualizerService | null = null
 let fade: FadeService | null = null
 let skipGuard: SkipService | null = null
@@ -325,8 +349,7 @@ function storeHostPin(pin: string): boolean {
   const salt = randomBytes(16).toString('hex')
   const hash = scryptSync(pin, salt, 64).toString('hex')
   const path = hostPinPath()
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify({ salt, hash }), { mode: 0o600 })
+  writeSecretFile(path, JSON.stringify({ salt, hash }))
   return true
 }
 
@@ -390,25 +413,6 @@ type RollbackInstructionLike = { trackId: string; positionMs: number; fromTrackI
  * Rollback eines externen Skips ohne hörbare Störung: Stream stumm schalten,
  * zum vorherigen Song/Position zurück, Pegel sanft wiederherstellen.
  */
-async function sinkNameForStream(streamId: number): Promise<string | null> {
-  try {
-    const inputs = (await execFileAsync('pactl', ['list', 'sink-inputs'])).stdout
-    const block = inputs
-      .split(/\n(?=Sink Input #)/)
-      .find((b) => b.startsWith(`Sink Input #${streamId}`))
-    const sinkIdx = block?.match(/Sink: (\d+)/)?.[1]
-    if (!sinkIdx) return null
-    const sinks = (await execFileAsync('pactl', ['list', 'sinks', 'short'])).stdout
-    for (const line of sinks.split('\n')) {
-      const parts = line.trim().split(/\s+/)
-      if (parts[0] === sinkIdx) return parts[1] ?? null
-    }
-  } catch {
-    // ignorieren
-  }
-  return null
-}
-
 async function executeRollback(instr: RollbackInstructionLike): Promise<void> {
   if (!bridge) return
   const streamId = await findSpotifyStreamId()
@@ -531,21 +535,51 @@ function registerIpc(): void {
     setLyricsOffsetMs(trackId, offsetMs)
   )
 
-  const soloistApiKeyPath = (): string => {
-    const dataHome = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
-    return join(dataHome, 'soloist', 'credentials', 'api_key')
-  }
-  ipcMain.handle('soloist:key-status', () => ({ configured: existsSync(soloistApiKeyPath()) }))
-  ipcMain.handle('soloist:set-key', (_event, key: string) => {
+  const soloistApiKeyPath = (): string => soloistApiKeyPathFor(process.platform)
+  ipcMain.handle('soloist:key-status', () => ({
+    configured: existsSync(soloistApiKeyPath()),
+    path: soloistApiKeyPath()
+  }))
+  ipcMain.handle('soloist:set-key', async (_event, key: string) => {
     const trimmed = String(key ?? '').trim()
+    if (trimmed && isWindowsPlatform() && windowsSoloist) {
+      // Windows: offiziellen Build bei Bedarf laden und den Key über
+      // Solosists eigenes `setup-api-key` hinterlegen (eigenes Format,
+      // kein Klartext-Key in der Datei).
+      await windowsSoloist.setApiKey(trimmed)
+      return { configured: existsSync(soloistApiKeyPath()), path: soloistApiKeyPath() }
+    }
     if (trimmed) {
       const path = soloistApiKeyPath()
-      mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(path, trimmed + '\n', { mode: 0o600 })
+      writeSecretFile(path, trimmed + '\n')
     }
-    return { configured: existsSync(soloistApiKeyPath()) }
+    return { configured: existsSync(soloistApiKeyPath()), path: soloistApiKeyPath() }
   })
   ipcMain.handle('soloist:restart', async () => {
+    if (isWindowsPlatform() && windowsSoloist) {
+      if (!isLocalSoloistUrl(effectiveSettings().soloistUrl)) {
+        return {
+          ok: false,
+          error:
+            'Die App zeigt auf eine entfernte Soloist-Instanz (WSL2/Remote) – diese wird nicht lokal verwaltet. Nur der lokale Build unter %LOCALAPPDATA%\\soloist wird hier gestartet.'
+        }
+      }
+      try {
+        await windowsSoloist.restart({
+          wsAddr: soloistWsAddrFromUrl(effectiveSettings().soloistUrl)
+        })
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+    if (!soloistRestartSupported()) {
+      return {
+        ok: false,
+        error:
+          'Soloist-Neustart per systemd ist nur unter Linux möglich – bitte Soloist unter Windows/macOS manuell neu starten.'
+      }
+    }
     try {
       await execFileAsync('systemctl', ['--user', 'restart', 'soloist.service'], { timeout: 15000 })
       return { ok: true }
@@ -558,8 +592,13 @@ function registerIpc(): void {
     if (!hub) throw new Error('Audio hub not initialized')
     return hub
   }
+  // Audio-Hub braucht PipeWire – unter Windows/macOS nur den ehrlichen
+  // „nicht unterstützt“-Status an den Renderer geben statt zu werfen.
+  const hubSupported = isLinuxPlatform()
+  const hubStatus = async (): Promise<HubStatus> =>
+    hubSupported ? requireHub().getStatus() : unsupportedHubStatus()
   const broadcastHubStatus = async (): Promise<HubStatus> => {
-    const status = await requireHub().getStatus()
+    const status = await hubStatus()
     broadcast('hub:changed', status)
     return status
   }
@@ -586,24 +625,29 @@ function registerIpc(): void {
     unlocked: skipGuard?.isHostUnlocked() ?? false
   }))
 
-  ipcMain.handle('hub:status', () => requireHub().getStatus())
+  ipcMain.handle('hub:status', () => hubStatus())
   ipcMain.handle('hub:start', async () => {
+    if (!hubSupported) return unsupportedHubStatus()
     await requireHub().start()
     return broadcastHubStatus()
   })
   ipcMain.handle('hub:stop', async () => {
+    if (!hubSupported) return unsupportedHubStatus()
     await requireHub().stop()
     return broadcastHubStatus()
   })
   ipcMain.handle('hub:set-enabled', async (_event, sink: string, enabled: boolean) => {
+    if (!hubSupported) return unsupportedHubStatus()
     await requireHub().setEnabled(sink, enabled)
     return broadcastHubStatus()
   })
   ipcMain.handle('hub:set-delay', async (_event, sink: string, ms: number) => {
+    if (!hubSupported) return unsupportedHubStatus()
     await requireHub().setDelay(sink, ms)
     return broadcastHubStatus()
   })
   ipcMain.handle('hub:set-default', async (_event, on: boolean) => {
+    if (!hubSupported) return unsupportedHubStatus()
     await requireHub().setDefault(on)
     // Monitor-Quelle hat sich geändert – Visualizer-Capture neu aufsetzen.
     if (captureNeeded(effectiveSettings())) void visualizer?.restart()
@@ -626,7 +670,107 @@ function registerIpc(): void {
     return next
   })
 
+  // Windows: WASAPI-Loopback-PCM aus dem Renderer (System-Audio, s. u.).
+  ipcMain.on('visualizer:pcm', (_event, data: unknown) => {
+    if (!visualizer || !ArrayBuffer.isView(data)) return
+    const view = data as ArrayBufferView
+    visualizer.ingestPcm(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
+  })
+
   ipcMain.on('app:quit', () => app.quit())
+}
+
+/**
+ * Auto-Update über die GitHub-Releases (`latest*.yml`).
+ * - Nur im gepackten Build (im Dev-Modus gibt es keinen Feed).
+ * - macOS wird bis zur Code-Signierung/Notarisierung übersprungen:
+ *   Squirrel.Mac installiert nur gültig signierte Updates, die
+ *   unsignierten Builds würden sonst bei jeder Prüfung fehlschlagen.
+ * - Die Builds sind aktuell unsigniert, daher wird die Publisher-
+ *   Signaturprüfung auf Windows deaktiviert (No-op). Die Integrität
+ *   der Pakete prüft electron-updater weiterhin per SHA-512 aus der
+ *   jeweiligen `latest*.yml`. Sobald signiert wird, diese Zeile und
+ *   `verifyUpdateCodeSignature` in der Build-Config entfernen.
+ */
+/**
+ * Windows-System-Audio für den Visualizer: Electron >= 39 kann per
+ * `getDisplayMedia` + `audio: 'loopback'` das WASAPI-Loopback des
+ * Standard-Ausgabegeräts captures (kein Treiber, kein Native-Addon
+ * nötig). Der Renderer startet die Aufnahme und schickt Float32-PCM
+ * an `visualizer:pcm`; Video wird sofort verworfen. Gelingt die
+ * Erlaubnis nicht (kein Gerät, CI ohne Audio), läuft der Renderer
+ * wie bisher mit dem Ambient-Fallback weiter.
+ */
+function setupWindowsAudioLoopback(): void {
+  if (!isWindowsPlatform()) return
+  session.defaultSession.setDisplayMediaRequestHandler(
+    (_request, callback) => {
+      let answered = false
+      const reply = (streams: Parameters<typeof callback>[0]): void => {
+        if (answered) return
+        answered = true
+        try {
+          callback(streams)
+        } catch {
+          // Anfrage wurde bereits abgebrochen (Fenster zu o. Ä.).
+        }
+      }
+      desktopCapturer
+        .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
+        .then((sources) => {
+          if (sources.length === 0) reply(null)
+          else reply({ video: sources[0], audio: 'loopback' })
+        })
+        .catch(() => reply(null))
+    },
+    { useSystemPicker: false }
+  )
+}
+
+let updateRestartPromptOpen = false
+function setupAutoUpdate(): void {
+  if (!app.isPackaged) return
+  if (process.platform === 'darwin') {
+    console.info(
+      '[partyfy] Auto-Update auf macOS erst mit signierten Builds verfügbar – bitte Updates manuell von GitHub laden.'
+    )
+    return
+  }
+  autoUpdater.autoDownload = true
+  autoUpdater.allowPrerelease = false
+  ;(
+    autoUpdater as unknown as {
+      verifyUpdateCodeSignature?: (publisherNames: string[], path: string) => Promise<string | null>
+    }
+  ).verifyUpdateCodeSignature = async () => null
+  autoUpdater.on('error', (err) => {
+    console.error('[partyfy] auto-update failed', err)
+  })
+  autoUpdater.on('update-downloaded', async (info) => {
+    if (updateRestartPromptOpen) return
+    updateRestartPromptOpen = true
+    try {
+      const result = await dialog.showMessageBox({
+        type: 'info',
+        buttons: ['Jetzt neu starten', 'Später'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Ultimate Spotify Update',
+        message: `Version ${info.version} ist bereit.`,
+        detail: 'Die App wird neu gestartet, um das Update zu installieren.'
+      })
+      if (result.response === 0) autoUpdater.quitAndInstall()
+    } catch (err) {
+      console.error('[partyfy] update prompt failed', err)
+    } finally {
+      updateRestartPromptOpen = false
+    }
+  })
+  setTimeout(() => {
+    void autoUpdater.checkForUpdates().catch((err) => {
+      console.error('[partyfy] update check failed', err)
+    })
+  }, 15000)
 }
 
 const gotLock = app.requestSingleInstanceLock()
@@ -647,7 +791,11 @@ if (!gotLock) {
       configPath: join(app.getPath('userData'), 'hub.config.json'),
       statePath: join(app.getPath('userData'), '.hub-state.json')
     })
+    if (isWindowsPlatform()) {
+      windowsSoloist = new WindowsSoloistService()
+    }
     registerIpc()
+    setupWindowsAudioLoopback()
 
     const resolved = resolveTargetDisplay()
     const initialDisplayId = effectiveSettings().displayId ?? resolved.id
@@ -662,6 +810,19 @@ if (!gotLock) {
     bridge.on('state', (state: BridgeState) => broadcast('state:update', state))
     bridge.start()
 
+    // Windows: lokal verwalteten Soloist mitstarten, wenn der Build
+    // bereits installiert ist, ein Key hinterlegt ist und die URL lokal
+    // zeigt (kein Auto-Download beim Start, kein Eingriff bei Remote).
+    if (
+      windowsSoloist &&
+      windowsSoloist.installed &&
+      existsSync(soloistApiKeyPathFor('win32')) &&
+      isLocalSoloistUrl(effectiveSettings().soloistUrl)
+    ) {
+      void windowsSoloist
+        .start({ wsAddr: soloistWsAddrFromUrl(effectiveSettings().soloistUrl) })
+        .catch((err) => console.error('[partyfy] windows soloist start failed', err))
+    }
 
     visualizer = new VisualizerService((frame) => {
       broadcast('visualizer:levels', frame.bands)
@@ -731,6 +892,7 @@ if (!gotLock) {
     screen.on('display-metrics-changed', () => broadcast('displays:changed', listDisplays()))
 
     createWindow()
+    setupAutoUpdate()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -750,6 +912,7 @@ if (!gotLock) {
       }
     }
     bridge?.stop()
+    windowsSoloist?.stop()
     visualizer?.stop()
     fade?.shutdown()
     if (skipPollTimer) clearInterval(skipPollTimer)
