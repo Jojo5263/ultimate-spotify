@@ -342,7 +342,7 @@ describe('Visuals Sync Overhaul – Sample-Rate, Physik, Offset, Debug', () => {
       engine.pushFrame(on ? BASS() : LOW(), on ? 0.5 : 0.05, t, on ? 0.85 : 0.02)
       const s = engine.update(t)
       if (s.triggerCount !== prev.triggerCount) {
-        events.push({ t, kick: s.kick, conf: s.bpmConfidence, count: s.triggerCount })
+        events.push({ t, kick: s.kick, conf: s.bpmConfidenceRaw, count: s.triggerCount })
       }
       prev = s
     }

@@ -329,6 +329,10 @@ Die Maus ist im Vollbild ausgeblendet; gesteuert wird per Tastatur:
 | Host-Skip-Shortcut (Standard `Strg+Shift+N`, einstellbar) | Autorisierter Sofort-Skip (optional PIN-geschützt) |
 | `Strg` + `Shift` + `Q` | App beenden |
 
+Die ausführliche Anleitung in Alltagssprache zeigt die App beim ersten
+Start als Welcome-Bildschirm (bis sie mit „Los geht's“ bestätigt wird)
+und jederzeit über den `?`-Button oben rechts auf dem Bildschirm.
+
 In Eingabefeldern (z. B. in den Einstellungen / PIN-Dialog) werden
 Buchstaben-Tasten nicht als Shortcuts interpretiert.
 

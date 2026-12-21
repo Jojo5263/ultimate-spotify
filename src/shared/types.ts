@@ -257,6 +257,8 @@ export type Settings = {
   autoFadeMode?: AutoFadeMode
   /** Externe Skips (z. B. aus Spotify Jam) automatisch zurückrollen. */
   jamSkipGuardEnabled?: boolean
+  /** Welcome-/Anleitungsbildschirm wurde mit „Los geht's“ bestätigt. Solange nicht gesetzt, zeigt die App die Anleitung bei jedem Start (überspringen per Esc zählt nicht). */
+  welcomeSeen?: boolean
 }
 
 export type AutoFadeMode = 'soft' | 'dj'

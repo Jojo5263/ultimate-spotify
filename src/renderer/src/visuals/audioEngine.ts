@@ -70,8 +70,10 @@ export type AudioState = BandFeatures & {
   triggerFloat: number
   /** Sicherheit des Phase-Trackers 0..1 (1 = Beat-Anker sitzt exakt). */
   phaseConfidence: number
-  /** Sicherheit der BPM-Schätzung aus Kick-Intervallen 0..1. */
+  /** Sicherheit der BPM-Schätzung aus Kick-Intervallen 0..1 (geglättete Anzeige). */
   bpmConfidence: number
+  /** Roher Schätzwert vor der Glättung – steuert das Sub-Beat-Gate (≥0,7). */
+  bpmConfidenceRaw: number
   /** Getrennte Onset-Detektoren (Kick/Snare/Hat) mit eigenen Cooldowns. */
   kick: boolean
   kickCount: number
@@ -607,6 +609,8 @@ export type FrameMeta = {
   /** Dedizierte Percussion-Hüllkurven 0..1 aus dem Main-Prozess. */
   snare?: number
   hat?: number
+  /** Synthetischer Test-Frame (Testlabor): bekanntes Signal, Breitband-Sperre überspringen. */
+  synthetic?: boolean
 }
 
 export type DebugFilter = 'all' | 'kick' | 'sustain' | 'beat-grid'
@@ -662,6 +666,225 @@ function median(values: number[]): number {
   if (values.length === 0) return 0
   const sorted = [...values].sort((a, b) => a - b)
   return sorted[Math.floor(sorted.length / 2)]
+}
+
+/**
+ * Faltet Kick-Intervalle auf die Kandidaten-Periode: Intervalle, die
+ * ein ganzzahliges Vielfaches des Medians sind (ausgelassene Kicks),
+ * werden durch den besten Teiler geteilt; isolierte Halb-Intervalle
+ * (Doppel-Trigger) werden verdoppelt. Zwei Pässe: Nach dem ersten
+ * Falten wird der Median neu geschätzt und erneut gefaltet. Pure.
+ */
+export function foldBeatIntervals(intervals: number[]): number[] {
+  let current = [...intervals]
+  for (let pass = 0; pass < 2; pass += 1) {
+    const med = median(current)
+    if (med <= 0) break
+    current = current.map((iv) => {
+      const ratio = iv / med
+      if (ratio >= 1.5) return iv / Math.max(1, Math.round(ratio))
+      if (ratio <= 0.66) return iv * 2
+      return iv
+    })
+  }
+  return current
+}
+
+/**
+ * Rohe (ungeglättete) BPM-Confidence aus bereits gefalteten
+ * Intervallen: Gauß-Regularität über dem Variationskoeffizienten
+ * (mittlere absolute Abweichung / Median) statt harter 12-%-Klippe,
+ * mal Sample-Faktor (volle Punktzahl ab 6 Intervallen). Pure.
+ * 5 % CV ≈ 0,94 · 12 % ≈ 0,69 · 20 % ≈ 0,36 · 30 % ≈ 0,10.
+ */
+export function bpmConfidenceForIntervals(foldedIntervals: number[]): number {
+  const n = foldedIntervals.length
+  if (n === 0) return 0
+  const med = median(foldedIntervals)
+  if (med <= 0) return 0
+  const mad = foldedIntervals.reduce((a, v) => a + Math.abs(v - med), 0) / n
+  const regularity = Math.exp(-0.5 * (mad / med / 0.14) ** 2)
+  const sample = Math.min(1, n / 6)
+  return clamp01(regularity * sample)
+}
+
+export interface TempoEstimate {
+  /** Geschätztes Tempo (ganzzahliger BPM-Kandidat). */
+  bpm: number
+  /** Rohe Confidence 0..1: Score × Rivalen-Marge × Sample-Faktor. */
+  confidence: number
+  /** Score des gewählten Kandidaten 0..1. */
+  score: number
+}
+
+/**
+ * Kandidaten-Scoring-Schätzer (Phase 2): Für jeden BPM-Kandidaten
+ * (55–190) wird bewertet, wie gut jedes Kick-Intervall zu einem
+ * ganzzahligen Vielfachen der Kandidaten-Periode passt (k=1,2,3,
+ * Log-Ratio-Gaußkern σ=0,18, Aktualitätsgewichtung; die Auswahl wird
+ * zusätzlich per Prior an die gefaltete Mittel-Periode gebunden,
+ * damit dichte schnelle Kandidaten Swing nicht "erklären"). Das behandelt
+ * Aussetzer, Extra-Kicks, Swing und Halbzeit-Patterns, an denen ein
+ * reiner Median scheitert. Bei nahezu gleichen Scores (z. B. 60 vs.
+ * 120 BPM = Oktav-Ambiguität) entscheidet die Nähe zur gefalteten
+ * Mittel-Periode. Die Confidence bestraft Rivalen außerhalb ±6 %
+ * (Harmonische ½, ⅔, 3/2, 2, 3 ausgenommen). Pure.
+ */
+export function estimateTempoFromIntervals(intervals: number[]): TempoEstimate | null {
+  const n = intervals.length
+  if (n === 0) return null
+  const folded = foldBeatIntervals(intervals)
+  const meanFolded = folded.reduce((a, v) => a + v, 0) / Math.max(1, folded.length)
+  const referenceBpm = Math.max(50, Math.min(190, 60 / meanFolded))
+
+  const weights = intervals.map((_, i) => Math.pow(0.92, n - 1 - i))
+  const weightSum = weights.reduce((a, w) => a + w, 0)
+  const candidates: Array<{ bpm: number; score: number }> = []
+  for (let bpm = 55; bpm <= 190; bpm += 1) {
+    const period = 60 / bpm
+    let sum = 0
+    for (let i = 0; i < n; i += 1) {
+      const iv = intervals[i]
+      let best = 0
+      for (let k = 1; k <= 3; k += 1) {
+        const z = Math.log(iv / (k * period)) / 0.18
+        const value = Math.exp(-0.5 * z * z)
+        if (value > best) best = value
+      }
+      sum += weights[i] * best
+    }
+    candidates.push({ bpm, score: sum / weightSum })
+  }
+
+  // Auswahl mit Prior: Score minus Distanz zur Referenz (gefaltete
+  // Mittel-Periode). Verhindert, dass schnelle Kandidaten mit dichten
+  // Perioden-Vielfachen Swing/Jitter "erklären" (z. B. 180 statt 120
+  // BPM) und löst Oktav-Ties zugunsten der Referenz auf.
+  let chosen = candidates[0]
+  let chosenAdjusted = -Infinity
+  for (const cand of candidates) {
+    const adjusted = cand.score - 0.7 * Math.abs(Math.log(cand.bpm / referenceBpm))
+    if (adjusted > chosenAdjusted) {
+      chosenAdjusted = adjusted
+      chosen = cand
+    }
+  }
+
+  let rivalScore = 0
+  for (const cand of candidates) {
+    const ratio = cand.bpm / chosen.bpm
+    if (Math.abs(Math.log2(ratio)) < Math.log2(1.06)) continue
+    const harmonic = [1 / 3, 0.5, 2 / 3, 1.5, 2, 3].some((h) => Math.abs(ratio - h) / h < 0.08)
+    if (!harmonic) rivalScore = Math.max(rivalScore, cand.score)
+  }
+  const margin = clamp01(1 - Math.max(0, rivalScore - chosen.score) / 0.3)
+  const nearRivalPenalty = rivalScore > chosen.score - 0.1 ? 0.9 : 1
+  const sample = Math.min(1, n / 6)
+  // Evidenz über der Baseline: Bei erratischen/Swing-Intervallen
+  // erzielen fast alle Kandidaten hohe Scores (Vielfachen-Abdeckung) –
+  // erst der Abstand zum Median-Score trennt echte Lock-ins (Jitter,
+  // Aussetzer, saubere Grids) von Zufallsabdeckung.
+  const sortedScores = candidates.map((c) => c.score).sort((a, b) => a - b)
+  const baseline = sortedScores[Math.floor(sortedScores.length / 2)]
+  const evidence = clamp01((chosen.score - baseline) / Math.max(0.05, 1 - baseline))
+  const combined = 0.65 * evidence + 0.35 * chosen.score
+  const confidence = clamp01(combined * (0.35 + 0.65 * margin) * nearRivalPenalty * sample)
+  return { bpm: chosen.bpm, confidence, score: chosen.score }
+}
+
+export interface TempoGridEstimate extends TempoEstimate {
+  /** Gefittete Grid-Phase in ms (modulo Periode, Roh-Zeitleiste der Kick-Zeitstempel). */
+  phaseMs: number
+  /** Periodendauer des gewählten Kandidaten in ms. */
+  periodMs: number
+}
+
+/**
+ * Phase-fittender Grid-Schätzer (Phase 3): Wertet BPM-Kandidaten
+ * (55–190) danach, wie gut sich ALLE Kick-Zeitstempel gemeinsam auf
+ * ein Gitter (Phase φ + k·Periode) legen lassen – statt nur die
+ * Intervall-Längen. Die Phase wird pro Kandidat per zirkulärem
+ * Mittel der Residuen (t mod P) bestimmt und zweimal kern-gewichtet
+ * verfeinert; Score = gewichteter Gauß-Kern (σ=50 ms absolut, weil
+ * Onset-Jitter absolut ist) gegen das Gitter. Auswahl per Prior zur
+ * gefalteten Mittel-Periode (wie Phase 2), Confidence aus Baseline-
+ * Evidenz × Rivalen-Marge × Sample-Faktor (ab 10 Kicks voll).
+ * Erkennt Synkopation (Kicks als Grid-Teilmenge), wo reine
+ * Intervall-Schätzer scheitern. Pure; gibt null bei <4 Zeitstempeln.
+ */
+export function estimateTempoGrid(kickTimesMs: number[]): TempoGridEstimate | null {
+  const n = kickTimesMs.length
+  if (n < 4) return null
+  const intervals = kickTimesMs.slice(1).map((t, i) => (t - kickTimesMs[i]) / 1000)
+  const folded = foldBeatIntervals(intervals.filter((iv) => iv > 0))
+  const meanFolded = folded.length ? folded.reduce((a, v) => a + v, 0) / folded.length : 0
+  const referenceBpm = meanFolded > 0 ? Math.max(50, Math.min(190, 60 / meanFolded)) : 120
+
+  const weights = kickTimesMs.map((_, i) => Math.pow(0.94, n - 1 - i))
+  const weightSum = weights.reduce((a, w) => a + w, 0)
+  const circDist = (t: number, phase: number, periodMs: number): number => {
+    const r = (((t - phase) % periodMs) + periodMs) % periodMs
+    return Math.min(r, periodMs - r)
+  }
+  const circularMeanPhase = (periodMs: number, kernelPhase: number | null): number => {
+    let sx = 0
+    let sy = 0
+    for (let i = 0; i < n; i += 1) {
+      const residue = (((kickTimesMs[i] % periodMs) + periodMs) % periodMs) / periodMs
+      const angle = residue * Math.PI * 2
+      let w = weights[i]
+      if (kernelPhase !== null) {
+        const d = circDist(kickTimesMs[i], kernelPhase, periodMs)
+        w *= Math.exp(-0.5 * (d / 50) ** 2)
+      }
+      sx += w * Math.cos(angle)
+      sy += w * Math.sin(angle)
+    }
+    let phase = (Math.atan2(sy, sx) / (Math.PI * 2)) * periodMs
+    if (phase < 0) phase += periodMs
+    return phase
+  }
+
+  const candidates: Array<{ bpm: number; score: number; phaseMs: number; periodMs: number }> = []
+  for (let bpm = 55; bpm <= 190; bpm += 1) {
+    const periodMs = 60000 / bpm
+    let phase = circularMeanPhase(periodMs, null)
+    phase = circularMeanPhase(periodMs, phase)
+    phase = circularMeanPhase(periodMs, phase)
+    let sum = 0
+    for (let i = 0; i < n; i += 1) {
+      const d = circDist(kickTimesMs[i], phase, periodMs)
+      sum += weights[i] * Math.exp(-0.5 * (d / 50) ** 2)
+    }
+    candidates.push({ bpm, score: sum / weightSum, phaseMs: phase, periodMs })
+  }
+
+  let chosen = candidates[0]
+  let chosenAdjusted = -Infinity
+  for (const cand of candidates) {
+    const adjusted = cand.score - 0.7 * Math.abs(Math.log(cand.bpm / referenceBpm))
+    if (adjusted > chosenAdjusted) {
+      chosenAdjusted = adjusted
+      chosen = cand
+    }
+  }
+
+  let rivalScore = 0
+  for (const cand of candidates) {
+    const ratio = cand.bpm / chosen.bpm
+    if (Math.abs(Math.log2(ratio)) < Math.log2(1.06)) continue
+    const harmonic = [1 / 3, 0.5, 2 / 3, 1.5, 2, 3].some((h) => Math.abs(ratio - h) / h < 0.08)
+    if (!harmonic) rivalScore = Math.max(rivalScore, cand.score)
+  }
+  const margin = clamp01(1 - Math.max(0, rivalScore - chosen.score) / 0.3)
+  const nearRivalPenalty = rivalScore > chosen.score - 0.1 ? 0.9 : 1
+  const sortedScores = candidates.map((c) => c.score).sort((a, b) => a - b)
+  const baseline = sortedScores[Math.floor(sortedScores.length / 2)]
+  const evidence = clamp01((chosen.score - baseline) / Math.max(0.05, 1 - baseline))
+  const combined = 0.65 * evidence + 0.35 * chosen.score
+  const sample = Math.min(1, n / 10)
+  const confidence = clamp01(combined * (0.35 + 0.65 * margin) * nearRivalPenalty * sample)
+  return { bpm: chosen.bpm, confidence, score: chosen.score, phaseMs: chosen.phaseMs, periodMs: chosen.periodMs }
 }
 
 function mean(values: number[]): number {
@@ -796,8 +1019,13 @@ export class AudioReactiveEngine {
   private kickCount = 0
   private rawBarBeatCount = 0
   private beatIntervals: number[] = []
+  /** Rohe Kick-Zeitstempel (ms) für den Grid-Fit (Phase 3), neueste 32. */
+  private kickTimesMs: number[] = []
   private bpmSmooth: number | null = null
+  /** Geglättete Anzeige-Confidence (attack/release-gefilterter Zielwert). */
   private bpmConfidence = 0
+  /** Roher Schätzwert aus den Intervallen – steuert das Sub-Grid-Gate (≥0,7). */
+  private bpmConfidenceTarget = 0
   private pendingBeats: PendingBeat[] = []
   private pendingSnares: DueEvent[] = []
   private pendingHats: DueEvent[] = []
@@ -829,6 +1057,10 @@ export class AudioReactiveEngine {
   private phaseAnchorAt = -Infinity
   private gatedAnchorAt = -Infinity
   private phaseConfidence = 0
+  // Vom Grid-Fit (Phase 3) vorgeschlagener Anker auf der verzögerten
+  // Zeitleiste; wird nur zur Initialisierung eines frischen Ankers genutzt.
+  private gridPhaseAt = -Infinity
+  private gridPhaseConf = 0
 
   // Sustain-Tracking (haltende Töne) + Lyrics-Zusatzsignal.
   private readonly tracker = new SustainTracker()
@@ -972,8 +1204,10 @@ export class AudioReactiveEngine {
     this.kickCount = 0
     this.rawBarBeatCount = 0
     this.beatIntervals = []
+    this.kickTimesMs = []
     this.bpmSmooth = null
     this.bpmConfidence = 0
+    this.bpmConfidenceTarget = 0
     this.pendingBeats = []
     this.pendingSnares = []
     this.pendingHats = []
@@ -997,6 +1231,8 @@ export class AudioReactiveEngine {
     this.phaseAnchorAt = -Infinity
     this.gatedAnchorAt = -Infinity
     this.phaseConfidence = 0
+    this.gridPhaseAt = -Infinity
+    this.gridPhaseConf = 0
     this.tracker.reset()
     this.consumedReleaseSeq = 0
     this.lyricHoldTarget = false
@@ -1095,15 +1331,20 @@ export class AudioReactiveEngine {
       nowMs
     )
 
-    const broadbandNoise = sustain
-      ? (() => {
-          const regions = [sustain.bass, sustain.lead, sustain.pad]
-          const minFlatness = Math.min(...regions.map((r) => r.flatness))
-          const avgCrest = mean(regions.map((r) => r.crest))
-          // Stationäres Breitbandrauschen: alle Regionen flach, niedriger Crest.
-          return minFlatness > 0.75 && avgCrest < 2.9
-        })()
-      : featuresLookBroadbandNoise(features)
+    // Synthetische Test-Frames (Testlabor) sind bekannte Signale: die
+    // Breitband-Sperre würde gleichzeitige volle Schläge fälschlich als
+    // Rauschen unterdrücken – für sie wird sie übersprungen.
+    const broadbandNoise = meta?.synthetic
+      ? false
+      : sustain
+        ? (() => {
+            const regions = [sustain.bass, sustain.lead, sustain.pad]
+            const minFlatness = Math.min(...regions.map((r) => r.flatness))
+            const avgCrest = mean(regions.map((r) => r.crest))
+            // Stationäres Breitbandrauschen: alle Regionen flach, niedriger Crest.
+            return minFlatness > 0.75 && avgCrest < 2.9
+          })()
+        : featuresLookBroadbandNoise(features)
     this.lastExplicitNoise = broadbandNoise
     const tFactor = this.thresholdFactor()
     // Signierter Offset: positiv = später (Ringpuffer), negativ = früher.
@@ -1253,14 +1494,13 @@ export class AudioReactiveEngine {
       const intervalSec = (nowMs - this.lastKickRawAt) / 1000
       if (intervalSec >= 0.24 && intervalSec <= 1.6) {
         this.beatIntervals.push(intervalSec)
-        if (this.beatIntervals.length > 8) this.beatIntervals.shift()
-        const med = median(this.beatIntervals)
-        const target = Math.max(50, Math.min(190, 60 / med))
-        this.bpmSmooth = this.bpmSmooth === null ? target : this.bpmSmooth + (target - this.bpmSmooth) * 0.35
+        if (this.beatIntervals.length > 16) this.beatIntervals.shift()
         this.recomputeBpmConfidence()
       }
     }
     this.lastKickRawAt = nowMs
+    this.kickTimesMs.push(nowMs)
+    if (this.kickTimesMs.length > 32) this.kickTimesMs.shift()
 
     const barBeat = this.rawBarBeatCount % 4
     this.rawBarBeatCount += 1
@@ -1279,19 +1519,39 @@ export class AudioReactiveEngine {
 
   private recomputeBpmConfidence(): void {
     if (this.fixedBpm > 0) {
-      this.bpmConfidence = 1
+      this.bpmConfidenceTarget = 1
       return
     }
-    const n = this.beatIntervals.length
-    if (n === 0) {
-      this.bpmConfidence = 0
+    // Hybrid (Phase 3): Der Intervall-Schätzer (Phase 2) bleibt
+    // maßgeblich, solange er sicher lockt (≥0,7). Darunter darf der
+    // phasen-fittende Grid-Schätzer übernehmen (Synkopation/Swing),
+    // wenn er die höhere Confidence liefert. Die Anzeige
+    // (bpmConfidence) wird in update() attack/release-geglättet auf
+    // den Zielwert gefiltert, das Gate nutzt ihn roh.
+    let estimate: TempoEstimate | null = estimateTempoFromIntervals(this.beatIntervals)
+    let grid: TempoGridEstimate | null = null
+    if (!estimate || estimate.confidence < 0.7) {
+      grid = estimateTempoGrid(this.kickTimesMs)
+      if (grid && (!estimate || grid.confidence > estimate.confidence)) {
+        estimate = grid
+      }
+    }
+    if (!estimate) {
+      this.bpmConfidenceTarget = 0
       return
     }
-    const med = median(this.beatIntervals)
-    const mad = this.beatIntervals.reduce((a, v) => a + Math.abs(v - med), 0) / n
-    const regularity = clamp01(1 - mad / (med * 0.12))
-    const sample = Math.min(1, n / 4)
-    this.bpmConfidence = clamp01(regularity * sample)
+    const target = Math.max(50, Math.min(190, estimate.bpm))
+    this.bpmSmooth = this.bpmSmooth === null ? target : this.bpmSmooth + (target - this.bpmSmooth) * 0.35
+    this.bpmConfidenceTarget = estimate.confidence
+    // Grid-Phase für die PLL-Anker-Initialisierung vormerken
+    // (letzter gefitteter Grid-Punkt auf der verzögerten Zeitleiste).
+    if (grid && estimate === grid && grid.confidence >= 0.7 && this.kickTimesMs.length > 0) {
+      const lastKick = this.kickTimesMs[this.kickTimesMs.length - 1]
+      const k = Math.floor((lastKick - grid.phaseMs) / grid.periodMs)
+      const latestGridRaw = grid.phaseMs + k * grid.periodMs
+      this.gridPhaseAt = latestGridRaw + this.offsetMs
+      this.gridPhaseConf = grid.confidence
+    }
   }
 
   private adaptiveThreshold(w: number[], multiplier = 1.15): number {
@@ -1369,8 +1629,16 @@ export class AudioReactiveEngine {
   private advanceAnchors(dueAt: number, gated: boolean, periodMs: number, isBeat: boolean): void {
     if (isBeat) {
       if (this.phaseAnchorAt === -Infinity) {
-        this.phaseAnchorAt = dueAt
-        this.phaseConfidence = 0.35
+        // Frischer Anker: vom Grid-Fit (Phase 3) vorgeschlagene Phase
+        // übernehmen, wenn sie frisch und nah am aktuellen Beat liegt.
+        const gridAge = dueAt - this.gridPhaseAt
+        if (Number.isFinite(this.gridPhaseAt) && gridAge >= 0 && gridAge <= periodMs * 1.5) {
+          this.phaseAnchorAt = this.gridPhaseAt
+          this.phaseConfidence = Math.max(0.35, clamp01(this.gridPhaseConf) * 0.9)
+        } else {
+          this.phaseAnchorAt = dueAt
+          this.phaseConfidence = 0.35
+        }
       } else {
         const predicted = this.phaseAnchorAt + periodMs
         const err = Math.max(-periodMs / 2, Math.min(periodMs / 2, dueAt - predicted))
@@ -1391,9 +1659,9 @@ export class AudioReactiveEngine {
     }
   }
 
-  /** Können freie Sub-Beat-Clock-Trigger sicher laufen? */
+  /** Können freie Sub-Beat-Clock-Trigger sicher laufen? Nutzt den rohen Zielwert, nicht die geglättete Anzeige. */
   private canRunSubGrid(): boolean {
-    return this.fixedBpm > 0 || clamp01(this.bpmConfidence) >= ONSET_CONFIG.subGridConfidence
+    return this.fixedBpm > 0 || clamp01(this.bpmConfidenceTarget) >= ONSET_CONFIG.subGridConfidence
   }
 
   update(nowMs: number): AudioState {
@@ -1441,18 +1709,28 @@ export class AudioReactiveEngine {
     const bpmNow = this.effectiveBpm()
     const periodMs = 60000 / bpmNow
 
-    // BPM-Confidence verfällt, wenn lange kein Kick mehr kam.
-    if (this.fixedBpm <= 0) {
+    // BPM-Confidence: Der Zielwert verfällt bei langer Kick-Stille nur
+    // langsam (Timeout max(4 s, 6 Perioden), Zerfall τ≈2,5 s); die
+    // Anzeige läuft mit Attack/Release darauf zu, statt zu springen.
+    if (this.fixedBpm > 0) {
+      this.bpmConfidence = 1
+    } else {
       if (this.lastKickRawAt === -Infinity) {
-        this.bpmConfidence = 0
+        this.bpmConfidenceTarget = 0
       } else {
         const staleMs = nowMs - this.lastKickRawAt
-        const timeoutMs = Math.max(2000, periodMs * 4)
+        const timeoutMs = Math.max(4000, periodMs * 6)
         if (staleMs > timeoutMs) {
-          this.bpmConfidence *= Math.exp(-dt / 0.8)
-          if (this.bpmConfidence < 0.005) this.bpmConfidence = 0
+          this.bpmConfidenceTarget *= Math.exp(-dt / 2.5)
+          if (this.bpmConfidenceTarget < 0.005) this.bpmConfidenceTarget = 0
         }
       }
+      const tauConf = this.bpmConfidenceTarget > this.bpmConfidence ? 0.4 : 1.8
+      this.bpmConfidence += (this.bpmConfidenceTarget - this.bpmConfidence) * (1 - Math.exp(-dt / tauConf))
+      if (Math.abs(this.bpmConfidenceTarget - this.bpmConfidence) < 0.005) {
+        this.bpmConfidence = this.bpmConfidenceTarget
+      }
+      this.bpmConfidence = clamp01(this.bpmConfidence)
     }
 
     // Hold-Snapshot in der verzögerten Audio-Zeitachse (gleicher Offset wie
@@ -1703,6 +1981,7 @@ export class AudioReactiveEngine {
       triggerFloat,
       phaseConfidence: this.fixedBpm > 0 ? 1 : clamp01(this.phaseConfidence),
       bpmConfidence: this.fixedBpm > 0 ? 1 : clamp01(this.bpmConfidence),
+      bpmConfidenceRaw: this.fixedBpm > 0 ? 1 : clamp01(this.bpmConfidenceTarget),
       kick,
       kickCount: this.kickCount,
       kickPulse,

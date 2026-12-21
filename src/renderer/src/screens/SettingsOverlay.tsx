@@ -14,6 +14,8 @@ import {
   clampVisualHoldScale,
   clampVisualIntensity,
   RECOMMENDED_VISUAL_SETTINGS,
+  TECHNO_VISUAL_SETTINGS,
+  CALM_VISUAL_SETTINGS,
   clampVisualOffsetMs,
   clampVisualPunch,
   clampVisualSensitivity,
@@ -240,12 +242,12 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
     }
   }
 
-  /** Empfohlenes Beat-Preset sofort speichern (ein Klick) und im Entwurf spiegeln. */
-  const applyRecommendedVisuals = async (): Promise<void> => {
+  /** Visual-Preset sofort speichern (ein Klick) und im Entwurf spiegeln. */
+  const applyVisualPreset = async (preset: Partial<Settings>, message: string): Promise<void> => {
     try {
-      await window.partyfy.setSettings({ ...RECOMMENDED_VISUAL_SETTINGS })
-      setDraft((d) => ({ ...d, ...RECOMMENDED_VISUAL_SETTINGS }))
-      setRecommendedMsg('Empfohlene Beat-Einstellungen aktiv.')
+      await window.partyfy.setSettings({ ...preset })
+      setDraft((d) => ({ ...d, ...preset }))
+      setRecommendedMsg(message)
     } catch {
       setRecommendedMsg('Konnte nicht gespeichert werden.')
     }
@@ -410,9 +412,23 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               <button
                 type="button"
                 className="sp-btn sp-btn--ghost"
-                onClick={() => void applyRecommendedVisuals()}
+                onClick={() => void applyVisualPreset(RECOMMENDED_VISUAL_SETTINGS, 'Party-Preset aktiv: maximales Beat-Gefühl.')}
               >
-                Empfohlene Beat-Einstellungen wiederherstellen
+                Preset: Party/Konzert (max. Gefühl)
+              </button>
+              <button
+                type="button"
+                className="sp-btn sp-btn--ghost"
+                onClick={() => void applyVisualPreset(TECHNO_VISUAL_SETTINGS, 'Techno-Preset aktiv: deine abgestimmten Sync-Werte.')}
+              >
+                Preset: Techno (Sync-Werte)
+              </button>
+              <button
+                type="button"
+                className="sp-btn sp-btn--ghost"
+                onClick={() => void applyVisualPreset(CALM_VISUAL_SETTINGS, 'Wohnzimmer-Preset aktiv: ruhig und gut lesbar.')}
+              >
+                Preset: Wohnzimmer/Karaoke (ruhig)
               </button>
               {recommendedMsg ? <span className="sp-field-hint">{recommendedMsg}</span> : null}
             </div>
@@ -825,7 +841,8 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
                 <span className="sp-field-hint">
                   Zeigt Quelle (LIVE/FALLBACK), Sample-Rate, RMS/Peak, BPM + Confidence, Song-Zustand
                   (QUIET/VERSE/BUILD/DROP), Offset und Trigger-LEDs. Enthält −20/+20 ms, ½-Beat-Flip und den
-                  Isolationsfilter (Alles / Nur Kick / Nur Sustain / Nur Beat-Grid). Standard: aus.
+                  Isolationsfilter (Alles / Nur Kick / Nur Sustain / Nur Beat-Grid) und das Testlabor mit
+                  synthetischen Kick/Snare/Hat-Mustern zum Feinjustieren bei laufendem Bild. Standard: aus.
                 </span>
               </span>
             </label>
@@ -842,7 +859,12 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
                 onChange={(e) => update('visualOffsetMs', Number(e.target.value))}
                 style={{ width: '100%' }}
               />
-              <span className="sp-field-hint">Gleicht Audio-Verzögerung (Bluetooth/TV) aus: + = Visuals später.</span>
+              <span className="sp-field-hint">
+                Gleicht die Verzögerung der Wiedergabe aus: + = Visuals später, damit sie zum verzögerten Ton
+                passen. Richtwerte: verkabelt ≈ 0 ms · Bluetooth ≈ +150…300 ms · TV/Soundbar ≈ +40…120 ms.
+                Feinjustieren: Sync-Debug-Overlay unten einschalten, dort BPM + Confidence prüfen und den Offset mit
+                den ±20-ms-Buttons gegen den hörbaren Kick abgleichen.
+              </span>
             </label>
             <label style={{ display: 'block', marginTop: 8 }}>
               Hintergrund-Dimming (Lyrics-Kontrast) · {clampVisualDim(draft.visualDim)} %

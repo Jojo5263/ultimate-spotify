@@ -723,6 +723,7 @@ export function KaraokeOverlay({
           lyricText={timedLines[highlightIndex]?.text ?? timedLines[currentIndex]?.text ?? ''}
           trackLabel={track.name + ' ' + (track.artists ?? []).join(' ')}
           onVisualOffsetChange={(ms) => setVisualOffsetMsState(clampVisualOffsetMs(ms))}
+          onVisualSettingsChange={onVisualsChange}
         />
       ) : null}
       {!visualsOn ? <div className="sp-karaoke-shade" aria-hidden /> : null}

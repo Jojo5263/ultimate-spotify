@@ -74,11 +74,22 @@ export default function App(): React.JSX.Element {
       if (f.preview === 'settings') setShowSettings(true)
       if (f.preview === 'karaoke') setKaraokeOpen(true)
       if (f.preview === 'hub') setHubOpen(true)
+      if (f.preview === 'welcome') setShowHowTo(true)
+      // Preview-Modi (Screenshots) bekommen keinen Auto-Welcome darüber.
+      if (f.preview && f.preview !== 'welcome') setShowHowTo(false)
     })
     return () => {
       alive = false
     }
   }, [])
+
+  // Welcome-Bildschirm: bei jedem Start zeigen, bis er mit
+  // „Los geht's“ bestätigt wurde. Im Demo-/Preview-Modus nicht
+  // automatisch öffnen (Screenshots/Testläufe bleiben ungestört).
+  useEffect(() => {
+    if (!settings || settings.welcomeSeen || settings.demo || preview) return
+    setShowHowTo(true)
+  }, [settings?.welcomeSeen, settings?.demo, preview])
 
   const demoActive = Boolean(settings?.demo)
   const demo = useDemoState(demoActive)
@@ -100,6 +111,18 @@ export default function App(): React.JSX.Element {
 
   const handleVisualsChange = useCallback((patch: Partial<Settings>) => {
     void window.partyfy.setSettings(patch)
+  }, [])
+
+  // Anleitung schließen: nur „Los geht's“ (confirmed) merkt sich
+  // welcomeSeen – Esc/Überspringen zeigt den Welcome-Bildschirm
+  // beim nächsten Start erneut.
+  const closeHowTo = useCallback((confirmed: boolean) => {
+    setShowHowTo(false)
+    if (confirmed) {
+      void window.partyfy
+        .setSettings({ welcomeSeen: true })
+        .catch(() => undefined)
+    }
   }, [])
 
   const [pinOpen, setPinOpen] = useState(false)
@@ -231,7 +254,7 @@ export default function App(): React.JSX.Element {
       if (e.key === 'Escape') {
         if (showHowTo) {
           e.preventDefault()
-          setShowHowTo(false)
+          closeHowTo(false)
           return
         }
         if (showSettings) {
@@ -274,7 +297,7 @@ export default function App(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showSettings, showHowTo, karaokeOpen, hubOpen, track, settings?.hostSkipShortcut, hostSkipAction])
+  }, [showSettings, showHowTo, karaokeOpen, hubOpen, track, settings?.hostSkipShortcut, hostSkipAction, closeHowTo])
 
   const style = {
     '--p1': palette.primary,
@@ -457,7 +480,14 @@ export default function App(): React.JSX.Element {
       </SpotifyShell>
 
       <AnimatePresence>
-        {showHowTo ? <HowToModal key="howto" onClose={() => setShowHowTo(false)} /> : null}
+        {showHowTo ? (
+          <HowToModal
+            key="howto"
+            variant={settings?.welcomeSeen ? 'howto' : 'welcome'}
+            onClose={() => closeHowTo(false)}
+            onConfirm={() => closeHowTo(true)}
+          />
+        ) : null}
       </AnimatePresence>
 
       <AnimatePresence>

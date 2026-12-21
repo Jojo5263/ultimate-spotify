@@ -1,4 +1,5 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Settings } from '@shared/types'
 import type { Palette } from '../hooks/useCoverPalette'
 import { mergeFigures, useCustomFigures } from '../hooks/useFigureAssets'
@@ -24,6 +25,7 @@ import {
   clampVisualDim,
   clampVisualOffsetMs,
   clampVisualHoldScale,
+  clampVisualIntensity,
   clampVisualPunch,
   clampVisualSensitivity,
   clampVisualSpeed,
@@ -39,6 +41,13 @@ import { drawHalftonePost, drawTypoEcho } from './canvas13Scenes'
 import { coverFallbackPixels, extractTypoWord } from './viz13Logic'
 import { expApproach } from './physics'
 import { readLatestVisualFrame } from './visualFrameFeed'
+import {
+  TEST_PATTERN_OPTIONS,
+  TEST_PULSE_MS,
+  testFrameAt,
+  testPatternCycle,
+  type TestPatternId
+} from './testPatterns'
 
 export type VisualStageHandle = {
   /** Dezenten Impuls bei einem Lyrics-Zeilenwechsel auslösen. */
@@ -59,6 +68,8 @@ type Props = {
   trackLabel?: string
   /** Debug-Overlay: Offset direkt (±20 ms) ändern (persistiert der Aufrufer). */
   onVisualOffsetChange?: (ms: number) => void
+  /** Testlabor-Slider: Visual-Einstellungen direkt patchen (persistiert der Aufrufer). */
+  onVisualSettingsChange?: (patch: Partial<Settings>) => void
 }
 
 const FRACTAL_PRESETS = ['fractal:julia', 'fractal:kaleido', 'fractal:waves']
@@ -88,7 +99,7 @@ function smoothstep01(t: number): number {
  * Wird nur gemountet, wenn Visuals aktiv sind.
  */
 export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualStage(
-  { settings, palette, trackKey, coverUrl, lyricText, trackLabel, onVisualOffsetChange },
+  { settings, palette, trackKey, coverUrl, lyricText, trackLabel, onVisualOffsetChange, onVisualSettingsChange },
   ref
 ) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -129,8 +140,22 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
   const { figures: customFigures } = useCustomFigures(settings.visualFigureSet ?? '')
 
-  const liveRef = useRef({ settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange })
-  liveRef.current = { settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange }
+  const liveRef = useRef({ settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange, onVisualSettingsChange })
+  liveRef.current = { settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange, onVisualSettingsChange }
+
+  // Testlabor (Sync-Debug): synthetische Muster statt Live-Frames.
+  // Zustand für die Panel-UI; Spiegel-Ref für den rAF-Tick.
+  const [testActive, setTestActive] = useState(false)
+  const [testPattern, setTestPattern] = useState<TestPatternId>('kick-snare')
+  const [testBpm, setTestBpm] = useState(120)
+  const [testAmplitude, setTestAmplitude] = useState(1)
+  const testRef = useRef({ active: false, pattern: 'kick-snare' as TestPatternId, bpm: 120, amplitude: 1 })
+  testRef.current = { active: testActive, pattern: testPattern, bpm: testBpm, amplitude: testAmplitude }
+  const testResetRef = useRef(false)
+  const testCountsRef = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    if (!settings.visualSyncDebug) setTestActive(false)
+  }, [settings.visualSyncDebug])
 
   useImperativeHandle(ref, () => ({
     pulseLyrics: () => {
@@ -319,6 +344,16 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     let perfLogAt = 0
     let perfShownAt = 0
     let perfEmaMs = 16.7
+    // Testlabor-Generatorzustand (lebt nur in diesem Effekt).
+    const lab = {
+      cycleStart: -Infinity,
+      cyclePattern: '' as string,
+      cycleBpm: 0,
+      fired: new Set<number>(),
+      soll: { kick: 0, snare: 0, hat: 0 },
+      base: null as null | { kick: number; snare: number; hat: number },
+      lastCounts: { kick: 0, snare: 0, hat: 0 }
+    }
 
     const tick = (nowMs: number): void => {
       raf = window.requestAnimationFrame(tick)
@@ -385,32 +420,79 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
       // Zentraler Frame-Ingest: genau ein Feed/IPC-Listener, ein Push pro
       // neuem Frame, eine FrameAudioState pro rAF (dt <= 50 ms).
-      const incoming = readLatestVisualFrame()
-      if (incoming && incoming.seq !== pushedSeq) {
-        pushedSeq = incoming.seq
-        lastFrameSourceLabel =
-          incoming.source === 'wasapi-loopback'
-            ? 'WASAPI'
-            : incoming.source === 'pipewire'
-              ? 'PIPEWIRE'
-              : ''
-        const at = frameCapturePerfTime(
-          { captureTsMs: incoming.captureTsMs },
-          incoming.receivedAtPerf,
-          incoming.receivedAtDate
-        )
-        // Monoton klemmen (IPC-Jitter kann Zeitstempel minimal vertauschen).
-        const pushAt = Math.max(at, lastPushAtPerf)
-        lastPushAtPerf = pushAt
-        engine.pushFrame(incoming.bands, incoming.rms, pushAt, incoming.kick, incoming.sustain, {
-          sampleRate: incoming.sampleRate,
-          peak: incoming.peak,
-          clipped: incoming.clipped,
-          snare: incoming.snare,
-          hat: incoming.hat
+      // Testlabor aktiv: synthetische Muster statt Live-Frames (gleiches
+      // pushFrame-Verfahren – die Engine sieht eine echte Quelle).
+      const labState = testRef.current
+      if (labState.active) {
+        const cycle = testPatternCycle(labState.pattern, labState.bpm)
+        if (
+          !Number.isFinite(lab.cycleStart) ||
+          nowMs - lab.cycleStart >= cycle.cycleMs ||
+          lab.cyclePattern !== labState.pattern ||
+          lab.cycleBpm !== labState.bpm
+        ) {
+          lab.cycleStart = nowMs
+          lab.cyclePattern = labState.pattern
+          lab.cycleBpm = labState.bpm
+          lab.fired = new Set<number>()
+        }
+        const pos = nowMs - lab.cycleStart
+        const flags = { kick: false, snare: false, hat: false }
+        cycle.events.forEach((event, idx) => {
+          if (pos >= event.atMs && pos < event.atMs + TEST_PULSE_MS) {
+            flags.kick ||= event.kick
+            flags.snare ||= event.snare
+            flags.hat ||= event.hat
+          }
+          if (pos >= event.atMs && !lab.fired.has(idx)) {
+            lab.fired.add(idx)
+            if (event.kick) lab.soll.kick += 1
+            if (event.snare) lab.soll.snare += 1
+            if (event.hat) lab.soll.hat += 1
+          }
         })
+        if (lab.base === null) lab.base = { ...lab.lastCounts }
+        if (testResetRef.current) {
+          testResetRef.current = false
+          lab.soll = { kick: 0, snare: 0, hat: 0 }
+          lab.base = { ...lab.lastCounts }
+        }
+        const frame = testFrameAt(flags, labState.amplitude)
+        engine.pushFrame(frame.bands, frame.rms, nowMs, frame.kickLevel, undefined, {
+          snare: frame.snareEnv,
+          hat: frame.hatEnv,
+          synthetic: true
+        })
+        lastFrameSourceLabel = 'TEST'
+      } else {
+        const incoming = readLatestVisualFrame()
+        if (incoming && incoming.seq !== pushedSeq) {
+          pushedSeq = incoming.seq
+          lastFrameSourceLabel =
+            incoming.source === 'wasapi-loopback'
+              ? 'WASAPI'
+              : incoming.source === 'pipewire'
+                ? 'PIPEWIRE'
+                : ''
+          const at = frameCapturePerfTime(
+            { captureTsMs: incoming.captureTsMs },
+            incoming.receivedAtPerf,
+            incoming.receivedAtDate
+          )
+          // Monoton klemmen (IPC-Jitter kann Zeitstempel minimal vertauschen).
+          const pushAt = Math.max(at, lastPushAtPerf)
+          lastPushAtPerf = pushAt
+          engine.pushFrame(incoming.bands, incoming.rms, pushAt, incoming.kick, incoming.sustain, {
+            sampleRate: incoming.sampleRate,
+            peak: incoming.peak,
+            clipped: incoming.clipped,
+            snare: incoming.snare,
+            hat: incoming.hat
+          })
+        }
       }
       const audio: FrameAudioState = engine.update(nowMs)
+      lab.lastCounts = { kick: audio.kickCount, snare: audio.snareCount, hat: audio.hatCount }
 
       // Band-Verstärkungen (Bass/Mitten/Höhen) wirken auf die Szenen-Signale,
       // nicht auf Erkennung (Drop/Calm/BPM bleiben am echten Signal).
@@ -434,10 +516,18 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         const offsetNow = clampVisualOffsetMs(live.settings.visualOffsetMs)
         debugText(
           debugSourceRef.current,
-          audio.source === 'live'
-            ? `LIVE${lastFrameSourceLabel ? ` · ${lastFrameSourceLabel}` : ''}`
-            : 'FALLBACK'
+          testRef.current.active
+            ? 'TEST'
+            : audio.source === 'live'
+              ? `LIVE${lastFrameSourceLabel ? ` · ${lastFrameSourceLabel}` : ''}`
+              : 'FALLBACK'
         )
+        if (testRef.current.active && lab.base) {
+          debugText(
+            testCountsRef.current,
+            `Soll K/S/H ${lab.soll.kick}/${lab.soll.snare}/${lab.soll.hat} · Ist ${lab.lastCounts.kick - lab.base.kick}/${lab.lastCounts.snare - lab.base.snare}/${lab.lastCounts.hat - lab.base.hat}`
+          )
+        }
         debugSourceRef.current?.classList.toggle('is-live', audio.source === 'live')
         debugText(debugRateRef.current, `${audio.sampleRate} Hz`)
         debugText(
@@ -715,12 +805,16 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
           />
         </div>
       ))}
-      <div
-        className="sp-sync-debug"
-        aria-label="Sync-Debug"
-        aria-hidden={!settings.visualSyncDebug}
-        style={{ display: settings.visualSyncDebug ? undefined : 'none' }}
-      >
+      {/* Portal an den Body: Die VisualStage ist ein eigener
+          Stacking-Kontext unter der Karaoke-Bühne – ohne Portal
+          lägen Panel/Klicks unter der Lyrics-Ebene. */}
+      {createPortal(
+        <div
+          className="sp-sync-debug"
+          aria-label="Sync-Debug"
+          aria-hidden={!settings.visualSyncDebug}
+          style={{ display: settings.visualSyncDebug ? undefined : 'none' }}
+        >
         <div className="sp-sync-debug-head">
           <b>Sync-Debug</b>
           <span ref={debugSourceRef} className="sp-sync-debug-source">
@@ -804,7 +898,158 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
             </button>
           ))}
         </div>
-      </div>
+        <div className="sp-sync-debug-actions" aria-label="Testlabor">
+          <button
+            type="button"
+            className={testActive ? 'is-active' : ''}
+            onClick={() => setTestActive((a) => !a)}
+          >
+            {testActive ? 'Testlabor AUS' : 'Testlabor AN'}
+          </button>
+          {testActive ? <span className="sp-testlab-badge">TEST – kein Live-Audio</span> : null}
+        </div>
+        {testActive ? (
+          <>
+            <div className="sp-sync-debug-actions" aria-label="Testmuster">
+              {TEST_PATTERN_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={testPattern === option.id ? 'is-active' : ''}
+                  onClick={() => setTestPattern(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            {(
+              [
+                {
+                  label: 'Tempo (Muster)',
+                  display: `${testBpm} BPM`,
+                  min: 60,
+                  max: 180,
+                  step: 1,
+                  value: testBpm,
+                  apply: (v: number) => setTestBpm(v)
+                },
+                {
+                  label: 'Amplitude (weich↔hart)',
+                  display: `${testAmplitude.toFixed(2)}×`,
+                  min: 0.3,
+                  max: 1.3,
+                  step: 0.05,
+                  value: testAmplitude,
+                  apply: (v: number) => setTestAmplitude(v)
+                },
+                {
+                  label: 'Empfindlichkeit (Erkennung)',
+                  display: `${clampVisualSensitivity(settings.visualSensitivity).toFixed(2)}×`,
+                  min: 0.5,
+                  max: 2,
+                  step: 0.05,
+                  value: clampVisualSensitivity(settings.visualSensitivity),
+                  apply: (v: number) => liveRef.current.onVisualSettingsChange?.({ visualSensitivity: v })
+                },
+                {
+                  label: 'Wucht (Darstellung)',
+                  display: `${clampVisualPunch(settings.visualPunch).toFixed(2)}×`,
+                  min: 0,
+                  max: 2.5,
+                  step: 0.05,
+                  value: clampVisualPunch(settings.visualPunch),
+                  apply: (v: number) => liveRef.current.onVisualSettingsChange?.({ visualPunch: v })
+                },
+                {
+                  label: 'Bass (Darstellung)',
+                  display: `${clampBandGain(settings.visualBassGain).toFixed(2)}×`,
+                  min: 0,
+                  max: 2,
+                  step: 0.05,
+                  value: clampBandGain(settings.visualBassGain),
+                  apply: (v: number) => liveRef.current.onVisualSettingsChange?.({ visualBassGain: v })
+                },
+                {
+                  label: 'Mitten (Darstellung)',
+                  display: `${clampBandGain(settings.visualMidGain).toFixed(2)}×`,
+                  min: 0,
+                  max: 2,
+                  step: 0.05,
+                  value: clampBandGain(settings.visualMidGain),
+                  apply: (v: number) => liveRef.current.onVisualSettingsChange?.({ visualMidGain: v })
+                },
+                {
+                  label: 'Höhen (Darstellung)',
+                  display: `${clampBandGain(settings.visualHighGain).toFixed(2)}×`,
+                  min: 0,
+                  max: 2,
+                  step: 0.05,
+                  value: clampBandGain(settings.visualHighGain),
+                  apply: (v: number) => liveRef.current.onVisualSettingsChange?.({ visualHighGain: v })
+                },
+                {
+                  label: 'Intensität',
+                  display: `${clampVisualIntensity(settings.visualIntensity).toFixed(2)}×`,
+                  min: 0,
+                  max: 2,
+                  step: 0.05,
+                  value: clampVisualIntensity(settings.visualIntensity),
+                  apply: (v: number) => liveRef.current.onVisualSettingsChange?.({ visualIntensity: v })
+                },
+                {
+                  label: 'Sync-Offset',
+                  display: `${clampVisualOffsetMs(settings.visualOffsetMs)} ms`,
+                  min: -500,
+                  max: 500,
+                  step: 10,
+                  value: clampVisualOffsetMs(settings.visualOffsetMs),
+                  apply: (v: number) => liveRef.current.onVisualOffsetChange?.(v)
+                }
+              ] as Array<{
+                label: string
+                display: string
+                min: number
+                max: number
+                step: number
+                value: number
+                apply: (v: number) => void
+              }>
+            ).map((slider) => (
+              <label key={slider.label} className="sp-testlab-slider">
+                <span>
+                  {slider.label}: {slider.display}
+                </span>
+                <input
+                  type="range"
+                  min={slider.min}
+                  max={slider.max}
+                  step={slider.step}
+                  value={slider.value}
+                  onChange={(e) => slider.apply(Number(e.target.value))}
+                />
+              </label>
+            ))}
+            <div className="sp-sync-debug-actions">
+              <span ref={testCountsRef}>Soll/Ist —</span>
+              <button
+                type="button"
+                onClick={() => {
+                  testResetRef.current = true
+                }}
+              >
+                Zähler zurücksetzen
+              </button>
+            </div>
+            <div className="sp-field-hint">
+              Soll ≈ Ist heißt: die Erkennung trifft das Muster sauber. Schlägt z. B. ein Snare als Extra-Kick durch,
+              Empfindlichkeit senken; fehlen weiche Schläge, Empfindlichkeit erhöhen. Wucht/Gains formen danach nur
+              die Darstellung.
+            </div>
+          </>
+        ) : null}
+        </div>,
+        document.body
+      )}
     </div>
   )
 })

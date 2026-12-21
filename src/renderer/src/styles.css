@@ -3659,11 +3659,14 @@ kbd {
 
 /* Sync-Debug-Overlay im Karaoke-Bild (nur bei visualSyncDebug sichtbar) */
 .sp-sync-debug {
-  position: absolute;
+  /* Per Portal an den Body gerendert – muss über Karaoke-Ebenen (z40) liegen. */
+  position: fixed;
   right: 14px;
   bottom: 76px;
-  z-index: 6;
+  z-index: 999;
   max-width: min(460px, calc(100vw - 28px));
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -3766,6 +3769,27 @@ kbd {
 .sp-sync-debug-actions button.is-active {
   background: rgba(120, 160, 255, 0.32);
   border-color: rgba(150, 185, 255, 0.8);
+}
+
+/* Testlabor (synthetische Muster zum Feinjustieren) */
+.sp-testlab-badge {
+  align-self: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 170, 60, 0.25);
+  border: 1px solid rgba(255, 170, 60, 0.75);
+  color: #ffd9a0;
+  font-weight: 700;
+}
+
+.sp-testlab-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sp-testlab-slider input[type='range'] {
+  width: 100%;
 }
 /* ---------- How-To Button & Modal ---------- */
 
@@ -3953,6 +3977,45 @@ kbd {
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* Welcome-/Anleitungstext (WelcomeContent, in Welcome + How-To identisch) */
+.sp-welcome-intro {
+  margin: 0 0 18px;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--text, #fff);
+}
+
+.sp-welcome-help {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.sp-welcome-help kbd,
+.sp-howto-content kbd {
+  display: inline-flex;
+  align-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #fff;
+  font-size: 0.75rem;
+  font-family: inherit;
+  font-weight: 700;
+}
+
+.sp-welcome-note {
+  margin-top: 12px !important;
 }
 
 .sp-shortcut-row {
