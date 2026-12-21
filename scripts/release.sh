@@ -40,7 +40,7 @@ echo "==> Release v$NEXT (Bump: $BUMP, aktuell: v$CURRENT)"
 
 if [ "$DRY_RUN" = "1" ]; then
   echo "    [dry-run] Wuerde ausfuehren:"
-  echo "      npm test && npm run typecheck"
+  echo "      npm test && npm run typecheck && npm run build"
   echo "      npm version $BUMP --no-git-tag-version"
   echo "      git commit -m \"Release v$NEXT\" (package.json + package-lock.json)"
   echo "      git tag -a v$NEXT"
@@ -70,9 +70,10 @@ if git rev-parse "v$NEXT" >/dev/null 2>&1; then
 fi
 
 # --- Qualitätssicherung ---
-echo "==> Tests & Typecheck ..."
+echo "==> Tests, Typecheck & Build ..."
 npm test
 npm run typecheck
+npm run build
 
 # --- Version bumpen, committen, taggen, pushen ---
 npm version "$BUMP" --no-git-tag-version

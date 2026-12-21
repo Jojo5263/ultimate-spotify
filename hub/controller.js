@@ -26,10 +26,10 @@ import {
   unloadModule
 } from './pipewire.js'
 import {
-  MASTER_SINK_NAME,
   computeDelays,
-  defaultConfig,
-  defaultLatencyForSink
+  defaultLatencyForSink,
+  loadConfig as loadConfigFile,
+  saveConfig as saveConfigFile
 } from './config.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -65,22 +65,15 @@ export function createHubController({ configPath, statePath, platform = process.
     }
   }
 
+  // Hub-Config liegt zentral in config.js (loadConfig/saveConfig/
+  // computeDelays) – hier nur die injizierten Pfade durchreichen, damit
+  // Electron-App und CLI garantiert dieselbe Lade-/Schreiblogik nutzen.
   function loadConfig() {
-    if (!existsSync(configPath)) return defaultConfig()
-    try {
-      const parsed = JSON.parse(readFileSync(configPath, 'utf8'))
-      return {
-        masterSink: typeof parsed?.masterSink === 'string' ? parsed.masterSink : MASTER_SINK_NAME,
-        outputs: parsed?.outputs && typeof parsed.outputs === 'object' ? parsed.outputs : {}
-      }
-    } catch {
-      return defaultConfig()
-    }
+    return loadConfigFile(configPath)
   }
 
   function saveConfig(config) {
-    ensureParentDir(configPath)
-    writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8')
+    saveConfigFile(config, configPath)
   }
 
   function loadState() {

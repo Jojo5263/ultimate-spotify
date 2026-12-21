@@ -11,13 +11,19 @@ echo "    Verzeichnis: $(pwd)"
 
 # --- Voraussetzungen prüfen (warnen statt abbrechen, außer Node) ---
 if ! command -v node >/dev/null 2>&1; then
-  echo "FEHLER: Node.js nicht gefunden. Bitte Node.js >= 18 installieren" >&2
-  echo "        (z. B. über die Paketverwaltung deiner Distribution)." >&2
+  echo "FEHLER: Node.js nicht gefunden. Bitte Node.js ^20.19.0 || >=22.12.0 installieren" >&2
+  echo "        (z. B. über die Paketverwaltung deiner Distribution oder nvm; s. .nvmrc)." >&2
   exit 1
 fi
-NODE_MAJOR="$(node -v | sed 's/v//; s/\..*//')"
-if [ "$NODE_MAJOR" -lt 18 ]; then
-  echo "FEHLER: Node.js >= 18 ist nötig (gefunden: $(node -v))." >&2
+# electron-vite/Vite 8 (Rolldown) verlangt ^20.19.0 || >=22.12.0.
+NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
+NODE_MINOR="$(node -p "process.versions.node.split('.')[1]")"
+NODE_OK=0
+if [ "$NODE_MAJOR" -gt 22 ]; then NODE_OK=1; fi
+if [ "$NODE_MAJOR" -eq 22 ] && [ "$NODE_MINOR" -ge 12 ]; then NODE_OK=1; fi
+if [ "$NODE_MAJOR" -eq 20 ] && [ "$NODE_MINOR" -ge 19 ]; then NODE_OK=1; fi
+if [ "$NODE_OK" -ne 1 ]; then
+  echo "FEHLER: Node.js ^20.19.0 || >=22.12.0 ist nötig (gefunden: $(node -v))." >&2
   exit 1
 fi
 

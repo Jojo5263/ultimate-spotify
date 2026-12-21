@@ -95,7 +95,7 @@ signierte Builds sind über die Umgebungsvariablen `WIN_CSC_LINK` /
 
 | Feature | Windows 10/11 | Begründung / Fallback |
 | --- | --- | --- |
-| Installer & Portable | ✅ nativ | NSIS-x64 (Installationsverzeichnis wählbar, Deinstaller, Desktop-/Startmenü-Verknüpfung) und Portable-EXE; CI-Smoke-Test installiert, startet und deinstalliert bei jedem Build |
+| Installer & Portable | ✅ nativ | NSIS-x64 (Installationsverzeichnis wählbar, Deinstaller, Desktop-/Startmenü-Verknüpfung) und Portable-EXE; CI-Smoke-Test installiert und deinstalliert bei jedem Build (der frühere headless App-Start per Screenshot wurde entfernt, weil sich Electron in der CI nicht zuverlässig beendet und den Workflow aufgehängt hat) |
 | Anzeige, Karaoke, Lyrics, Demo | ✅ nativ | Soloist-WebSocket, Lyrics-Pipeline und alle Visuals wie unter Linux |
 | Audio-Visualizer (24 Bänder) | ✅ WASAPI-Loopback | Electron-Loopback-Capture des Standard-Ausgabegeräts (kein Treiber nötig); Sync-Debug zeigt `LIVE · WASAPI`. Ohne Audio-Gerät greift der Ambient-Fallback |
 | Song-Fade | ⚠️ deaktiviert | Die Fade-Rampen steuern die Stream-Lautstärke per PipeWire/`pactl` (nur Linux) – unter Windows harte Songwechsel, in F1 entsprechend beschriftet |
@@ -169,7 +169,7 @@ dort (noch) nicht verfügbar (Ambient-Fallback). Details siehe
 | Voraussetzung | Hinweis |
 | --- | --- |
 | **Linux mit PipeWire** (oder PulseAudio-Kompatibilität) | Audio-Hub und Visualizer-Capture bauen auf PipeWire/Pulse auf (`pactl`, `pw-loopback`). |
-| **Node.js ≥ 18** (20+ empfohlen) + npm | Wird vom Install-Skript geprüft. |
+| **Node.js ^20.19.0 \|\| >=22.12.0** + npm | Voraussetzung von electron-vite/Vite 8 (Rolldown); die CI nutzt Node 22.18.0 (s. `.nvmrc`). Wird vom Install-Skript geprüft. |
 | **ffmpeg** | Für den Monitor-Capture des Visualizers. |
 | **Spotify Soloist** | Erstellt das lokale Connect-Gerät („Party Screen“), dessen Zustand die App liest. Installation siehe unten; Soloist-Builds laufen nach 90 Tagen ab. |
 | **Internetverbindung** | Für Soloist-Download, Lyrics-Provider und Cover-Bilder. Für Karaoke werden Lyrics online geladen. |
@@ -186,7 +186,7 @@ cd ultimate-spotify
 bash scripts/install.sh
 ```
 
-Das Skript prüft die Voraussetzungen (Node ≥18, PipeWire/`pactl`, ffmpeg,
+Das Skript prüft die Voraussetzungen (Node ^20.19 || ≥22.12, PipeWire/`pactl`, ffmpeg,
 Soloist), installiert die Dependencies (`npm install`, nur beim ersten Mal),
 baut die App (`npm run build`) und installiert den Desktop-Eintrag samt Icon
 ins Anwendungsmenü (`~/.local/share/applications/`). Danach ein einmaliges
