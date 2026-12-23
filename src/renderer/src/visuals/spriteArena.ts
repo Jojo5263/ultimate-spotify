@@ -685,6 +685,16 @@ export class SpriteArena implements VisualScene {
   dispose(): void {
     for (const el of this.animatedEls.values()) el.remove()
     this.animatedEls.clear()
+    // Figures-Canvas leeren: Die naechste Szene im Slot (z. B. GL/Fraktal
+    // im bgHost) malt selbst nicht aufs figuresCanvas - ein stehen
+    // gelassener Frame wuerde sonst als Ueberlagerung sichtbar bleiben.
+    if (this.canvas) {
+      try {
+        this.canvas.getContext('2d')?.clearRect(0, 0, this.canvas.width, this.canvas.height)
+      } catch {
+        // Canvas ohne 2D-Kontext - nichts zu leeren.
+      }
+    }
     this.particles = []
     this.instances.clear()
     this.order = []
