@@ -1,4 +1,4 @@
-import type { BpmGridStrength, SustainFrameData } from '@shared/types'
+import type { BpmGridStrength, SustainFrameData, VisualStyleProfile } from '@shared/types'
 import {
   bpmGridStrengthRank,
   clamp01,
@@ -611,6 +611,18 @@ export type AudioEngineOptions = {
   attackSec?: number
   releaseSec?: number
   beatCooldownMs?: number
+  bassGain?: number
+  midGain?: number
+  highGain?: number
+  punch?: number
+  speed?: number
+  beamScale?: number
+  jumpScale?: number
+  holdScale?: number
+  gentle?: boolean
+  style?: VisualStyleProfile
+  reducedMotion?: boolean
+  dbBpmEnabled?: boolean
 }
 
 export type FrameMeta = {
@@ -1151,6 +1163,18 @@ export class AudioReactiveEngine {
   private lastSubBeatCount = -1
   private sensitivity = 1
   private fixedBpm = 0
+  private bassGain = 1
+  private midGain = 1
+  private highGain = 1
+  private punch = 1
+  private speed = 1
+  private beamScale = 1
+  private jumpScale = 1
+  private holdScale = 1
+  private gentle = false
+  private style: VisualStyleProfile = 'balanced'
+  private reducedMotion = false
+  private dbBpmEnabled = false
   // Bekanntes-Tempo-Lock (dbBpm/fixedBpm): Grid-Treue + aufgelöste DB-Periode.
   private bpmGridStrength: BpmGridStrength = 'balanced'
   private dbBpmRaw = 0
@@ -1234,6 +1258,18 @@ export class AudioReactiveEngine {
     this.attackSec = options.attackSec ?? 0.045
     this.releaseSec = options.releaseSec ?? 0.28
     this.beatCooldownMs = options.beatCooldownMs ?? ONSET_CONFIG.kick.refractoryMs
+    this.bassGain = options.bassGain ?? 1
+    this.midGain = options.midGain ?? 1
+    this.highGain = options.highGain ?? 1
+    this.punch = options.punch ?? 1
+    this.speed = options.speed ?? 1
+    this.beamScale = options.beamScale ?? 1
+    this.jumpScale = options.jumpScale ?? 1
+    this.holdScale = options.holdScale ?? 1
+    this.gentle = options.gentle ?? false
+    this.style = options.style ?? 'balanced'
+    this.reducedMotion = options.reducedMotion ?? false
+    this.dbBpmEnabled = options.dbBpmEnabled ?? false
   }
 
   setOffsetMs(ms: number): void {
@@ -1280,6 +1316,18 @@ export class AudioReactiveEngine {
   setSensitivity(value: number): void {
     this.sensitivity = clampVisualSensitivity(value)
   }
+  setBassGain(v: number): void { this.bassGain = Math.max(0, Math.min(2, v)) }
+  setMidGain(v: number): void { this.midGain = Math.max(0, Math.min(2, v)) }
+  setHighGain(v: number): void { this.highGain = Math.max(0, Math.min(2, v)) }
+  setPunch(v: number): void { this.punch = Math.max(0, Math.min(4, v)) }
+  setSpeed(v: number): void { this.speed = Math.max(0.1, Math.min(2, v)) }
+  setBeamScale(v: number): void { this.beamScale = Math.max(0, Math.min(2, v)) }
+  setJumpScale(v: number): void { this.jumpScale = Math.max(0, Math.min(2, v)) }
+  setHoldScale(v: number): void { this.holdScale = Math.max(0, Math.min(1, v)) }
+  setGentle(v: boolean): void { this.gentle = !!v }
+  setStyle(v: VisualStyleProfile): void { this.style = v }
+  setReducedMotion(v: boolean): void { this.reducedMotion = !!v }
+  setDbBpmEnabled(v: boolean): void { this.dbBpmEnabled = !!v; this.resolveDbBpm() }
 
   /** Festes Tempo in BPM (0 = automatisch erkennen). */
   setFixedBpm(bpm: number): void {
@@ -1316,6 +1364,7 @@ export class AudioReactiveEngine {
    */
   private resolveDbBpm(): void {
     this.dbEffectiveBpm = null
+    if (!this.dbBpmEnabled) return
     this.dbAgreed = false
     this.dbDriftFallback = false
     if (this.fixedBpm > 0 || this.dbBpmRaw <= 0) return
@@ -2016,7 +2065,7 @@ export class AudioReactiveEngine {
     const dtMs = this.lastUpdateAt === null ? 16 : Math.max(0, nowMs - this.lastUpdateAt)
     this.lastUpdateAt = nowMs
     // Ein zentraler Snapshot pro rAF – dt hart auf 50 ms geklemmt.
-    const dt = Math.max(0.001, Math.min(0.05, dtMs / 1000))
+    const dt = Math.max(0.001, Math.min(0.05, (dtMs / 1000) * this.speed))
     this.pruneHistory(nowMs)
 
     const delay = this.offsetMs
@@ -2040,6 +2089,10 @@ export class AudioReactiveEngine {
       energy: ambient.energy + (live.energy - ambient.energy) * w,
       rms: ambient.rms + (live.rms - ambient.rms) * w
     }
+    target.sub = clamp01(target.sub * this.bassGain)
+    target.bass = clamp01(target.bass * this.bassGain)
+    target.mid = clamp01(target.mid * this.midGain)
+    target.high = clamp01(target.high * this.highGain)
 
     // Attack schnell; Release weich und an die Viertelnote (BPM) gekoppelt,
     // damit die Hüllkurve bei schnellem Tempo nicht über die nächste Kick
@@ -2126,12 +2179,12 @@ export class AudioReactiveEngine {
     const dropPulse =
       this.dropStartedAt === -Infinity
         ? 0
-        : this.dropStrength * Math.exp(-(nowMs - this.dropStartedAt) / (scaledTaus ? scaledTaus.dropTauMs : 900))
+        : clamp01(this.dropStrength * Math.exp(-(nowMs - this.dropStartedAt) / (scaledTaus ? scaledTaus.dropTauMs : 900)) * pulseCap)
     const dropAgeMs = this.dropStartedAt === -Infinity ? Infinity : nowMs - this.dropStartedAt
     const dropShockPulse =
       dropAgeMs >= Infinity || dropAgeMs > ONSET_CONFIG.dropShockMs
         ? 0
-        : Math.exp(-Math.max(0, dropAgeMs) / 110)
+        : Math.exp(-Math.max(0, dropAgeMs) / 110) * pulseCap
     const calmTarget = clamp01(1 - this.longEnergy / 0.35)
     this.calmSmooth += (calmTarget - this.calmSmooth) * (1 - Math.exp(-dt / 1.2))
 
@@ -2156,7 +2209,7 @@ export class AudioReactiveEngine {
       this.lastKickDueAt = due.t
       this.lastBeatVisualAt = visualAt
       this.lastKickVisualAt = visualAt
-      this.lastImpact = due.impact
+      this.lastImpact = clamp01(due.impact * this.punch)
       this.beatPulseScale = 1
       if (!snappedToGhost) {
         this.lastBarBeat = due.barBeat
@@ -2252,7 +2305,7 @@ export class AudioReactiveEngine {
       const barBeat = this.ambientBarBeat % 4
       this.ambientBarBeat += 1
       this.lastBarBeat = barBeat
-      this.lastImpact = 0.55
+      this.lastImpact = clamp01(0.55 * this.punch)
       this.beatCount += 1
       this.triggerCount += 1
       this.lastBeatDueAt = nowMs
@@ -2330,22 +2383,23 @@ export class AudioReactiveEngine {
     const kickTau = Math.max(55, Math.min(220, quarterMs * 0.28))
     const pulseAge = (visualAt: number, tau: number): number =>
       visualAt === -Infinity ? 0 : Math.exp(-Math.max(0, nowMs - visualAt) / tau)
-    const kickPulse = clamp01(pulseAge(this.lastKickVisualAt, kickTau))
-    const beatPulse = clamp01(pulseAge(this.lastBeatVisualAt, kickTau) * this.beatPulseScale)
-    const snarePulse = clamp01(pulseAge(this.lastSnareVisualAt, scaledTaus ? scaledTaus.snareTau : 120))
-    const hatPulse = clamp01(pulseAge(this.lastHatVisualAt, scaledTaus ? scaledTaus.hatTau : 55))
+    const kickPulse = clamp01(pulseAge(this.lastKickVisualAt, kickTau) * pulseCap)
+    const beatPulse = clamp01(pulseAge(this.lastBeatVisualAt, kickTau) * this.beatPulseScale * pulseCap)
+    const snarePulse = clamp01(pulseAge(this.lastSnareVisualAt, scaledTaus ? scaledTaus.snareTau : 120) * pulseCap)
+    const hatPulse = clamp01(pulseAge(this.lastHatVisualAt, scaledTaus ? scaledTaus.hatTau : 55) * pulseCap)
     const snareAccentAge = nowMs - this.lastSnareAccentAt
     const snareAccentPulse =
       snareAccentAge >= 0 && snareAccentAge <= ONSET_CONFIG.snareAccentMaxMs
-        ? clamp01(Math.exp(-snareAccentAge / 110))
+        ? clamp01(Math.exp(-snareAccentAge / 110) * pulseCap)
         : 0
-    const triggerPulse = clamp01(pulseAge(this.lastTriggerVisualAt, scaledTaus ? scaledTaus.triggerTau : 140))
-    const impactPulse = clamp01(this.lastImpact * kickPulse)
+    const triggerPulse = clamp01(pulseAge(this.lastTriggerVisualAt, scaledTaus ? scaledTaus.triggerTau : 140) * pulseCap)
+    const impactPulse = clamp01(this.lastImpact * kickPulse * pulseCap)
     const downbeatPulse = clamp01(
-      pulseAge(this.lastDownbeatVisualAt, scaledTaus ? scaledTaus.downbeatTau : 260) * this.downbeatPulseScale
+      pulseAge(this.lastDownbeatVisualAt, scaledTaus ? scaledTaus.downbeatTau : 260) * this.downbeatPulseScale * pulseCap
     )
     const lyricPulse = this.lyricPulseAt === -Infinity ? 0 : Math.exp(-(nowMs - this.lyricPulseAt) / 650)
     const heroActive = !hold.isHolding && (dropShockPulse > 0.05 || snareAccentPulse > 0.05)
+    const pulseCap = this.reducedMotion ? 0.25 : (this.style === 'concert' ? 2.4 : (this.gentle ? 1.0 : 1.6))
 
     // Release-Erkennung des Hold-Snapshots (Offset gilt mit).
     let holdReleased = false
@@ -2439,7 +2493,7 @@ export class AudioReactiveEngine {
       bassHold: clamp01(hold.bass),
       leadHold: clamp01(hold.lead),
       padHold: clamp01(hold.pad),
-      holdIntensity: clamp01(hold.intensity),
+      holdIntensity: clamp01(hold.intensity * this.holdScale),
       holdDurationMs: hold.durationMs,
       holdTension: clamp01(hold.tension),
       holdPitchNorm: clamp01(hold.pitchNorm),
