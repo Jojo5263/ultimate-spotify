@@ -28,3 +28,6 @@ hub.config.json
 # Audio-Captures aus Entwicklung/Debug
 *.f32
 .aider*
+
+# Native (Rust/Slint) build artifacts
+native/target/

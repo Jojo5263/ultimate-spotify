@@ -63,17 +63,6 @@ function ensureAttached(): void {
         receivedAtDate: Date.now()
       })
     })
-  } else if (api && typeof api.onVisualizerLevels === 'function') {
-    detachIpc = api.onVisualizerLevels((bands) => {
-      localSeq += 1
-      publish({
-        seq: localSeq,
-        bands,
-        rms: bands.length > 0 ? (bands.reduce((a, b) => a + b, 0) / bands.length) * 0.5 : 0,
-        receivedAtPerf: performance.now(),
-        receivedAtDate: Date.now()
-      })
-    })
   }
 }
 

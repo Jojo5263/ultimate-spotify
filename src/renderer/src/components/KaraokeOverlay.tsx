@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import type { KaraokeMode, LyricLine, LyricsResult, PlaybackSnapshot, Settings, TrackInfo, VisualMode } from '@shared/types'
+import type { DisplayTelemetryReport, KaraokeMode, LyricLine, LyricsResult, PlaybackSnapshot, Settings, TrackInfo, VisualMode } from '@shared/types'
 import { fmtTime, positionFromAnchor, usePlaybackAnchor, type PlaybackAnchor } from '../hooks/usePosition'
 import { findLineIndices, withLineEnds, type TimedLine } from '../hooks/lyricLines'
 import type { Palette } from '../hooks/useCoverPalette'
@@ -27,6 +27,12 @@ type Props = {
   palette?: Palette
   /** Persistente Visual-Einstellung schreiben (Quick-Toggle im Karaoke-Modus). */
   onVisualsChange?: (patch: Partial<Settings>) => void
+  /** Host-Deck-Regieimpuls für die Bühne (Nudge/Drop-Flash/Nächste Szene). */
+  hostStageSignal?: { kind: 'nudge-half-beat' | 'drop-flash' | 'next-scene'; nonce: number } | null
+  /** Laufende Visual-Szene melden (Host-Deck-State). */
+  onSceneChange?: (scene: string) => void
+  /** Kompakte Engine-Telemetrie melden (Host-Deck). */
+  onVisualTelemetry?: (report: DisplayTelemetryReport) => void
 }
 
 const VISUAL_MODE_CYCLE: VisualMode[] = ['auto', 'fractal', 'figures', 'mix', 'illuminati', 'mlg', 'off']
@@ -438,10 +444,21 @@ export function KaraokeOverlay({
   onRetry,
   settings,
   palette,
-  onVisualsChange
+  onVisualsChange,
+  hostStageSignal,
+  onSceneChange,
+  onVisualTelemetry
 }: Props): React.JSX.Element {
   const overlayRef = useRef<HTMLDivElement>(null)
   const visualStageRef = useRef<VisualStageHandle>(null)
+
+  // Host-Deck-Regieimpulse an die Visual-Bühne weiterreichen.
+  useEffect(() => {
+    if (!hostStageSignal || hostStageSignal.nonce === 0) return
+    if (hostStageSignal.kind === 'nudge-half-beat') visualStageRef.current?.nudgeHalfBeat()
+    else if (hostStageSignal.kind === 'drop-flash') visualStageRef.current?.dropFlash()
+    else if (hostStageSignal.kind === 'next-scene') visualStageRef.current?.advanceScene()
+  }, [hostStageSignal])
 
   // Visual-Sync-Offset direkt im Karaoke-Bildschirm feinjustierbar (Footer-Slider).
   // Lokal sofort wirksam (Stage), debounced in die Einstellungen persistiert.
@@ -724,6 +741,8 @@ export function KaraokeOverlay({
           trackLabel={track.name + ' ' + (track.artists ?? []).join(' ')}
           onVisualOffsetChange={(ms) => setVisualOffsetMsState(clampVisualOffsetMs(ms))}
           onVisualSettingsChange={onVisualsChange}
+          onSceneChange={onSceneChange}
+          onTelemetry={onVisualTelemetry}
         />
       ) : null}
       {!visualsOn ? <div className="sp-karaoke-shade" aria-hidden /> : null}

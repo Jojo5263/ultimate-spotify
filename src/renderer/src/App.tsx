@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import type { BridgeState, HubStatus, PlaybackSnapshot, QueueEntry, Settings, SonosStatus, TrackInfo } from '@shared/types'
+import type { BridgeState, HostBanner, HostLyricPreview, HubStatus, PlaybackSnapshot, QueueEntry, Settings, SonosStatus, TrackInfo, TvDisplayState, TvEffectiveScreen, TvScreenMode, VisualMode } from '@shared/types'
 import { usePartyfy } from './hooks/usePartyfy'
+import { findLineIndices, withLineEnds } from './hooks/lyricLines'
+import { AUTO_SCENES } from './visuals/autoDirector'
 import { useDemoState } from './hooks/useDemoState'
 import { useCoverPalette } from './hooks/useCoverPalette'
 import { useLyrics } from './hooks/useLyrics'
@@ -41,19 +43,26 @@ function matchesChord(e: KeyboardEvent, chord: string): boolean {
 const EMPTY_QUEUE: { previous: QueueEntry[]; upcoming: QueueEntry[] } = { previous: [], upcoming: [] }
 
 // Windows: System-Audio (WASAPI-Loopback) für den Visualizer aufnehmen,
-// solange Visualizer/Karaoke-Visuals aktiv sind. Fehler (kein Gerät)
-// bedeuten nur Ambient-Fallback im Renderer – kein Crash.
+// solange Visualizer/Karaoke-Visuals aktiv sind UND das Fenster sichtbar
+// ist – ein minimiertes Fenster braucht kein Loopback-Audio.
+// Fehler (kein Gerät) bedeuten nur Ambient-Fallback im Renderer – kein Crash.
 function useWindowsSystemAudioCapture(settings: Settings | null): void {
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden)
+  useEffect(() => {
+    const onChange = (): void => setVisible(!document.hidden)
+    document.addEventListener('visibilitychange', onChange)
+    return () => document.removeEventListener('visibilitychange', onChange)
+  }, [])
   useEffect(() => {
     if (window.partyfy?.platform !== 'win32') return
-    if (systemAudioCaptureNeeded(settings)) {
+    if (visible && systemAudioCaptureNeeded(settings)) {
       void ensureSystemAudioCapture().catch((err) => {
         console.warn('[partyfy] WASAPI-Loopback nicht verfügbar – Ambient-Fallback', err)
       })
     } else {
       stopSystemAudioCapture()
     }
-  }, [settings])
+  }, [settings, visible])
 }
 
 export default function App(): React.JSX.Element {
@@ -104,6 +113,186 @@ export default function App(): React.JSX.Element {
   const paletteSeed = track ? track.uri || track.name : 'partyfy-idle'
   const palette = useCoverPalette(track?.cover, paletteSeed)
   const lyricsState = useLyrics(track, (karaokeOpen || (settings?.mainLyricsEnabled ?? true)) && Boolean(track), demoActive)
+
+  /* ---- Host-Steuerfenster (DJ-Deck): erzwungener TV-Screen, Banner, Regie ---- */
+  const [forcedScreen, setForcedScreen] = useState<TvScreenMode | null>(null)
+  const [banner, setBanner] = useState<HostBanner | null>(null)
+  const [stageSignal, setStageSignal] = useState<{ kind: 'nudge-half-beat' | 'drop-flash' | 'next-scene'; nonce: number } | null>(null)
+  const stageNonceRef = useRef(0)
+  const [currentScene, setCurrentScene] = useState<string | null>(null)
+
+  const closeKaraoke = useCallback(() => {
+    setKaraokeOpen(false)
+    setCurrentScene(null)
+    setForcedScreen((prev) => (prev === 'karaoke' ? null : prev))
+  }, [])
+
+  const requestedScreen: TvScreenMode = forcedScreen ?? 'auto'
+  const effectiveScreen: TvEffectiveScreen =
+    karaokeOpen && track
+      ? 'karaoke'
+      : forcedScreen === 'idle-qr'
+        ? 'idle-qr'
+        : playing
+          ? 'now-playing'
+          : 'idle-qr'
+  const forceIdle = forcedScreen === 'idle-qr'
+
+  // Banner läuft auf dem TV bis zu seinem Ablauf (Host kann ihn früher ausblenden).
+  useEffect(() => {
+    if (!banner) return
+    const delay = Math.max(0, banner.expiresAtMs - Date.now())
+    const id = window.setTimeout(() => setBanner(null), delay)
+    return () => window.clearTimeout(id)
+  }, [banner])
+
+  useEffect(() => window.partyfy.onHostBanner((b) => setBanner(b)), [])
+
+  // Vom Host-Steuerfenster angestoßene Display-Aktionen (Main validiert per Allowlist).
+  useEffect(() => {
+    return window.partyfy.onHostCommand((cmd) => {
+      switch (cmd.type) {
+        case 'set-screen': {
+          if (cmd.screen === 'auto') {
+            setForcedScreen(null)
+          } else if (cmd.screen === 'karaoke') {
+            setForcedScreen('karaoke')
+            if (track) setKaraokeOpen(true)
+          } else {
+            if (forcedScreen === 'karaoke') closeKaraoke()
+            setForcedScreen(cmd.screen)
+          }
+          break
+        }
+        case 'toggle-karaoke':
+          if (karaokeOpen) closeKaraoke()
+          else if (track) setKaraokeOpen(true)
+          break
+        case 'close-tv-settings':
+          setShowSettings(false)
+          break
+        case 'lyrics-retry':
+          lyricsState.retry()
+          break
+        case 'nudge-half-beat':
+        case 'drop-flash':
+          stageNonceRef.current += 1
+          setStageSignal({ kind: cmd.type, nonce: stageNonceRef.current })
+          break
+        case 'next-scene': {
+          if (karaokeOpen) {
+            stageNonceRef.current += 1
+            setStageSignal({ kind: 'next-scene', nonce: stageNonceRef.current })
+          } else {
+            // Karaoke ist zu: Szene direkt als Visual-Modus setzen (Auto-Regie läuft dann nicht).
+            const mode = settings?.visualMode
+            const cur = currentScene ?? (mode && mode !== 'auto' && mode !== 'off' ? mode : null)
+            const idx = cur ? (AUTO_SCENES as readonly string[]).indexOf(cur) : -1
+            const next = AUTO_SCENES[(idx + 1) % AUTO_SCENES.length] as string
+            void window.partyfy.setSettings({ visualMode: next as VisualMode, karaokeVisualsEnabled: true })
+          }
+          break
+        }
+        default:
+          break
+      }
+    })
+  }, [track, karaokeOpen, forcedScreen, currentScene, settings?.visualMode, lyricsState.retry, closeKaraoke])
+
+  // Display-State ans Host-Deck melden (Main = State-Broker). Intervall
+  // 300 ms fängt Zeilenwechsel ab; Senden nur bei tatsächlicher Änderung.
+  const displayLiveRef = useRef<{
+    screen: TvEffectiveScreen
+    requestedScreen: TvScreenMode
+    karaokeOpen: boolean
+    currentScene: string | null
+    demoState: BridgeState | null
+    playback: PlaybackSnapshot | null
+    track: TrackInfo | null
+    lyrics: ReturnType<typeof useLyrics>['lyrics']
+    lyricLoading: boolean
+    lyricOffsetMs: number
+  } | null>(null)
+  displayLiveRef.current = {
+    screen: effectiveScreen,
+    requestedScreen,
+    karaokeOpen,
+    currentScene,
+    demoState: demoActive ? demo : null,
+    playback,
+    track,
+    lyrics: lyricsState.lyrics,
+    lyricLoading: lyricsState.loading,
+    lyricOffsetMs: settings?.lyricOffsetMs ?? 0
+  }
+  const lastDisplayKeyRef = useRef('')
+  const sendDisplayState = useCallback((force = false): void => {
+    if (!window.partyfy || !displayLiveRef.current) return
+    const live = displayLiveRef.current
+    let lyric: HostLyricPreview | null = null
+    if (live.track && live.lyrics?.status === 'found' && live.lyrics.synced) {
+      const raw = live.lyrics.lines.filter(
+        (line): line is typeof line & { timeMs: number } => typeof line.timeMs === 'number'
+      )
+      if (raw.length > 0 && live.playback) {
+        const timed = withLineEnds(raw, live.track.durationMs ?? 0)
+        const pb = live.playback
+        const pos =
+          pb.positionMs +
+          (pb.status === 'playing' ? Math.max(0, Date.now() - pb.timestampMs) * (pb.speed || 1) : 0) +
+          live.lyricOffsetMs
+        const { currentIndex } = findLineIndices(timed, pos)
+        lyric = {
+          previous: currentIndex > 0 ? (timed[currentIndex - 1]?.text ?? null) : null,
+          current: currentIndex >= 0 ? (timed[currentIndex]?.text ?? null) : null,
+          next: currentIndex >= 0 && currentIndex + 1 < timed.length ? (timed[currentIndex + 1]?.text ?? null) : null,
+          status: live.lyrics.status,
+          globalOffsetMs: live.lyricOffsetMs,
+          trackOffsetMs: live.lyrics.offsetMs ?? 0
+        }
+      }
+    }
+    if (!lyric && live.track) {
+      lyric = {
+        previous: null,
+        current: null,
+        next: null,
+        status: live.lyricLoading ? 'loading' : (live.lyrics?.status ?? null),
+        globalOffsetMs: live.lyricOffsetMs,
+        trackOffsetMs: live.lyrics?.offsetMs ?? 0
+      }
+    }
+    const report: TvDisplayState = {
+      screen: live.screen,
+      requestedScreen: live.requestedScreen,
+      karaokeOpen: live.karaokeOpen,
+      currentScene: live.currentScene,
+      lyric,
+      demoState: live.demoState
+    }
+    const key = [
+      report.screen,
+      report.requestedScreen,
+      report.karaokeOpen ? '1' : '0',
+      report.currentScene ?? '',
+      lyric?.status ?? '',
+      lyric?.current ?? '',
+      lyric?.globalOffsetMs ?? '',
+      live.demoState?.playback?.track?.uri ?? ''
+    ].join('|')
+    if (!force && key === lastDisplayKeyRef.current) return
+    lastDisplayKeyRef.current = key
+    window.partyfy.reportDisplayState(report)
+  }, [])
+
+  useEffect(() => {
+    sendDisplayState(true)
+  }, [effectiveScreen, requestedScreen, karaokeOpen, currentScene, sendDisplayState])
+
+  useEffect(() => {
+    const id = window.setInterval(() => sendDisplayState(), 300)
+    return () => window.clearInterval(id)
+  }, [sendDisplayState])
 
   const handleLyricOffsetChange = useCallback((ms: number) => {
     void window.partyfy.setSettings({ lyricOffsetMs: ms })
@@ -246,6 +435,11 @@ export default function App(): React.JSX.Element {
         void window.partyfy.toggleFullscreen()
         return
       }
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault()
+        void window.partyfy.openHostWindow()
+        return
+      }
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'q') {
         e.preventDefault()
         window.partyfy.quit()
@@ -264,7 +458,7 @@ export default function App(): React.JSX.Element {
         }
         if (karaokeOpen) {
           e.preventDefault()
-          setKaraokeOpen(false)
+          closeKaraoke()
           return
         }
         if (hubOpen) {
@@ -283,7 +477,8 @@ export default function App(): React.JSX.Element {
       const key = e.key.toLowerCase()
       if (key === 'k' && (karaokeOpen || track)) {
         e.preventDefault()
-        setKaraokeOpen((open) => !open)
+        if (karaokeOpen) closeKaraoke()
+        else setKaraokeOpen(true)
         return
       }
       if (key === 'h') {
@@ -297,7 +492,7 @@ export default function App(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showSettings, showHowTo, karaokeOpen, hubOpen, track, settings?.hostSkipShortcut, hostSkipAction, closeHowTo])
+  }, [showSettings, showHowTo, karaokeOpen, hubOpen, track, settings?.hostSkipShortcut, hostSkipAction, closeHowTo, closeKaraoke])
 
   const style = {
     '--p1': palette.primary,
@@ -371,7 +566,7 @@ export default function App(): React.JSX.Element {
     queue = demo.queue
     pausedTrack = paused ? track : null
     pausedArtist = pausedTrack?.artists.join(', ') ?? ''
-    if (playing && playback && track) {
+    if (playing && playback && track && !forceIdle) {
       mode = 'now'
       screenKey = 'now'
       shellPlayback = playback
@@ -417,7 +612,7 @@ export default function App(): React.JSX.Element {
   } else {
     deviceName = state.auth.deviceName || 'Party Screen'
     queue = state.queue
-    if (playing && playback && track) {
+    if (playing && playback && track && !forceIdle) {
       mode = 'now'
       screenKey = 'now'
       shellPlayback = playback
@@ -479,6 +674,13 @@ export default function App(): React.JSX.Element {
         </AnimatePresence>
       </SpotifyShell>
 
+      {banner ? (
+        <div className="sp-host-banner" role="status" aria-live="polite">
+          <span className="sp-host-banner-label">Durchsage</span>
+          <span className="sp-host-banner-text">{banner.text}</span>
+        </div>
+      ) : null}
+
       <AnimatePresence>
         {showHowTo ? (
           <HowToModal
@@ -501,11 +703,14 @@ export default function App(): React.JSX.Element {
             globalOffsetMs={settings.lyricOffsetMs ?? 0}
             mode={settings.karaokeMode ?? 'precise'}
             onGlobalOffsetChange={handleLyricOffsetChange}
-            onClose={() => setKaraokeOpen(false)}
+            onClose={closeKaraoke}
             onRetry={lyricsState.retry}
             settings={settings}
             palette={palette}
             onVisualsChange={handleVisualsChange}
+            hostStageSignal={stageSignal}
+            onSceneChange={(scene) => setCurrentScene(scene)}
+            onVisualTelemetry={(report) => window.partyfy.reportDisplayTelemetry(report)}
           />
         ) : null}
       </AnimatePresence>
@@ -566,6 +771,7 @@ export default function App(): React.JSX.Element {
               setShowSettings(false)
               setHubOpen(true)
             }}
+            onOpenHostWindow={() => void window.partyfy.openHostWindow()}
           />
         ) : null}
       </AnimatePresence>

@@ -14,14 +14,46 @@ const HIGH_FPS = 57
 const STEP_DOWN_AFTER_SEC = 2
 const STEP_UP_AFTER_SEC = 5
 
+/**
+ * Eingestellte Ziel-Bildrate normalisieren: `0`/unset = Anzeige-Takt
+ * (unbegrenzt), sonst die erlaubten Stufen. Werte außerhalb werden auf
+ * die nächstliegende Stufe gezogen.
+ */
+export function resolveVisualTargetFps(value: number | undefined | null): number {
+  if (value === undefined || value === null || !Number.isFinite(value) || value <= 0) return 0
+  const allowed = [24, 30, 60, 120]
+  let best = allowed[0]
+  for (const fps of allowed) {
+    if (Math.abs(fps - value) < Math.abs(best - value)) best = fps
+  }
+  return best
+}
+
 export class QualityScaler {
   private readonly level: QualityLevel
   private autoIndex = 0
   private lowTime = 0
   private highTime = 0
+  /** 0 = Anzeige-Takt (unbegrenzt); sonst unterhalb dieser Rate nachlassen. */
+  private targetFps = 0
 
   constructor(level: QualityLevel) {
     this.level = level
+  }
+
+  /** Ziel-Bildrate setzen (beeinflusst die FPS-Schwellen des Auto-Modus). */
+  setTargetFps(fps: number): void {
+    this.targetFps = resolveVisualTargetFps(fps)
+  }
+
+  /** FPS unterhalb dessen die Auflösung abgesenkt wird. */
+  private get lowFpsThreshold(): number {
+    return this.targetFps > 0 ? Math.min(LOW_FPS, this.targetFps * 0.75) : LOW_FPS
+  }
+
+  /** FPS oberhalb dessen die Auflösung wieder angehoben wird. */
+  private get highFpsThreshold(): number {
+    return this.targetFps > 0 ? Math.min(HIGH_FPS, this.targetFps * 0.95) : HIGH_FPS
   }
 
   get multiplier(): number {
@@ -56,14 +88,14 @@ export class QualityScaler {
   /** Mit gemessener FPS füttern; passt im Auto-Modus die Stufe an. */
   observeFps(fps: number, dtSec: number): void {
     if (this.level !== 'auto' || !Number.isFinite(fps) || fps <= 0) return
-    if (fps < LOW_FPS) {
+    if (fps < this.lowFpsThreshold) {
       this.lowTime += dtSec
       this.highTime = 0
       if (this.lowTime >= STEP_DOWN_AFTER_SEC && this.autoIndex < AUTO_MULTIPLIERS.length - 1) {
         this.autoIndex += 1
         this.lowTime = 0
       }
-    } else if (fps > HIGH_FPS) {
+    } else if (fps > this.highFpsThreshold) {
       this.highTime += dtSec
       this.lowTime = 0
       if (this.highTime >= STEP_UP_AFTER_SEC && this.autoIndex > 0) {

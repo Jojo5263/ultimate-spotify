@@ -6,6 +6,8 @@ export type TrackInfo = {
   cover?: string
   durationMs?: number
   explicit?: boolean
+  /** Datenbank-Tempo des Tracks (BPM), falls vom Anbieter geliefert. */
+  bpm?: number
 }
 
 export type PlaybackStatus = 'idle' | 'playing' | 'paused' | 'buffering'
@@ -107,6 +109,14 @@ export type VisualFormation =
 /** Render-Qualitätsstufe der Visuals (Auto = FPS-adaptiv). */
 export type VisualQuality = 'auto' | 'low' | 'medium' | 'high'
 
+/**
+ * BPM-Grid-Treue der Audio-Engine bei bekanntem Tempo (Datenbank-BPM
+ * `dbBpm` ohne Drift-Fallback oder festes BPM):
+ * 'subtle' = sanftes Gating/Ghost-Beats, 'balanced' = stabiles Grid,
+ * 'strict' = CDJ-artiges enges Grid für elektronische Musik.
+ */
+export type BpmGridStrength = 'subtle' | 'balanced' | 'strict'
+
 /** Farbquelle der Visuals: Albumcover oder kuratierte Preset-Palette. */
 export type VisualColorSource = 'cover' | 'preset'
 
@@ -197,6 +207,8 @@ export type Settings = {
   visualIntensity?: number
   /** Render-Qualitätsstufe ('auto' senkt die Auflösung bei niedrigen FPS). */
   visualQuality?: VisualQuality
+  /** Ziel-Bildrate der Visuals in FPS (0 = Anzeige-Takt, unbegrenzt; 30/60 drosselt die GPU-Rechnung spürbar). */
+  visualTargetFps?: number
   /** Sync-Verzögerung der Visuals in ms (-500..500, Ausgleich für Bluetooth/TV-Latenz). */
   visualOffsetMs?: number
   /** Hintergrund-Abdunklung hinter dem Text in Prozent (0..80, Lyrics-Kontrast). */
@@ -223,6 +235,10 @@ export type Settings = {
   visualHighGain?: number
   /** Festes Tempo für Beat-Phase/Ambient (BPM 80–160); 0/undefined = automatisch erkennen. */
   visualFixedBpm?: number
+  /** Datenbank-BPM des Tracks (`TrackInfo.bpm`) für den Beat-Grid-Lock verwenden. */
+  visualDbBpmEnabled?: boolean
+  /** BPM-Grid-Treue bei bekanntem Tempo (Standard 'balanced'). */
+  bpmGridStrength?: BpmGridStrength
   /** Laser-/Beam-Stärke (0–2). */
   visualBeamScale?: number
   /** Globale Sprungstärke der Figuren (0–2). */
@@ -288,6 +304,145 @@ export type WindowMode = {
 
 export type RuntimeFlags = {
   preview: string | null
+}
+
+/* ------------------------------------------------------------
+ * Host-Steuerfenster (DJ-Deck / Zweitbildschirm)
+ *
+ * Das Host-Fenster ist ein zweites BrowserWindow auf demselben
+ * Renderer-Bundle (?role=host). Es besitzt KEINE eigenen Services:
+ * SoloistBridge, VisualizerService, Lyrics-Pipeline, HubController,
+ * FadeService, SkipService und Settings leben weiterhin genau
+ * einmal im Main-Prozess. Der Host sendet typisierte Commands an
+ * den Main-Prozess (Allowlist-Validierung dort) und erhält
+ * kompakte Snapshots zurück. Das TV-Display meldet seinen Zustand
+ * (aktiver Screen, Szene, Lyrics-Zeile, Engine-Telemetrie) an den
+ * Main-Prozess, der ihn gebündelt an den Host weiterreicht.
+ * --------------------------------------------------------- */
+
+/** Vom Host ansteuerbarer TV-Screen ('auto' = Wiedergabe folgt dem Playback). */
+export type TvScreenMode = 'auto' | 'now-playing' | 'idle-qr' | 'karaoke'
+
+/** Tatsächlich angezeigter TV-Screen (ohne 'auto'). */
+export type TvEffectiveScreen = Exclude<TvScreenMode, 'auto'>
+
+/** Vorschau der aktuellen Lyrics-Zeile fürs DJ-Deck (vom TV-Display gemeldet). */
+export type HostLyricPreview = {
+  previous: string | null
+  current: string | null
+  next: string | null
+  status: LyricsStatus | 'loading' | null
+  globalOffsetMs: number
+  trackOffsetMs: number
+}
+
+/** Zustand des TV-Displays, wie er vom Display-Renderer an den Main-Prozess gemeldet wird. */
+export type TvDisplayState = {
+  screen: TvEffectiveScreen
+  requestedScreen: TvScreenMode
+  karaokeOpen: boolean
+  currentScene: string | null
+  lyric: HostLyricPreview | null
+  /** Im Demo-Modus führt das TV-Fenster den Demo-State (lokale Simulation) – der Host zeigt dann genau diesen Stand. */
+  demoState?: BridgeState | null
+}
+
+/** Herkunft des Live-Audio-Signals (Anzeige im Deck). */
+export type AudioSourceKind = 'pipewire' | 'wasapi-loopback' | 'ambient'
+
+/**
+ * Kompakte Live-Telemetrie fürs DJ-Deck (~10–15 Hz, nur solange das
+ * Host-Fenster offen ist). Bewusst OHNE Pegelband-Arrays: keine
+ * Spiegelung der 40-FPS-Voll-FFT-Frames.
+ */
+export type HostTelemetry = {
+  source: AudioSourceKind
+  bpm: number | null
+  bpmConfidence: number
+  inputRms: number
+  inputPeak: number
+  inputClipped: boolean
+  kick: boolean
+  snare: boolean
+  hat: boolean
+  hold: boolean
+  songState: string | null
+}
+
+/** Vom Display-Renderer (AudioEngine) gemeldete Engine-Telemetrie (alle Felder optional). */
+export type DisplayTelemetryReport = {
+  source?: AudioSourceKind
+  bpm?: number | null
+  bpmConfidence?: number
+  inputRms?: number
+  inputPeak?: number
+  inputClipped?: boolean
+  kick?: boolean
+  snare?: boolean
+  hat?: boolean
+  hold?: boolean
+  songState?: string | null
+}
+
+/** Kurzzeitige Durchsage auf dem TV-Display (vom Host angestoßen). */
+export type HostBanner = {
+  id: number
+  text: string
+  durationSec: number
+  shownAtMs: number
+  expiresAtMs: number
+}
+
+/**
+ * Typisierte Host-Befehle (Host → Main). Der Main-Prozess validiert
+ * jeden Befehl gegen eine Allowlist (hostLogic.validateHostCommand),
+ * bevor er an Services oder das TV-Display weitergereicht wird.
+ * Es gibt bewusst KEINE Play/Pause/Prev-Befehle: die Soloist-
+ * WebSocket-Anbindung ist read-only.
+ */
+export type HostCommand =
+  | { type: 'set-screen'; screen: TvScreenMode }
+  | { type: 'toggle-karaoke' }
+  | { type: 'force-scene'; scene: string }
+  | { type: 'auto-director' }
+  | { type: 'next-scene' }
+  | { type: 'set-auto-scenes'; scenes: string[] }
+  | { type: 'visual-settings'; patch: Partial<Settings> }
+  | { type: 'nudge-half-beat' }
+  | { type: 'drop-flash' }
+  | { type: 'lyrics-offset'; scope: 'global' | 'track'; offsetMs: number }
+  | { type: 'lyrics-retry' }
+  | { type: 'host-skip' }
+  | { type: 'fade-mute'; muted: boolean }
+  | { type: 'banner-show'; text: string; durationSec: number }
+  | { type: 'banner-hide' }
+  | { type: 'toggle-tv-fullscreen' }
+  | { type: 'close-tv-settings' }
+
+export type HostCommandResult = {
+  ok: boolean
+  error?: string
+}
+
+/** Aktueller Fade-/Mute-Status inkl. Plattform-Support (nur Linux/PipeWire). */
+export type HostFadeStatus = {
+  supported: boolean
+  unsupportedReason?: string
+  muted: boolean
+}
+
+/** Gebündelter Zustand fürs Host-Steuerfenster (Main → Host). */
+export type HostSnapshot = {
+  bridge: BridgeState
+  settings: Settings
+  hub: HubStatus | null
+  sonos: SonosStatus | null
+  display: TvDisplayState | null
+  telemetry: HostTelemetry
+  banner: HostBanner | null
+  hostStatus: { hasPin: boolean; unlocked: boolean }
+  fade: HostFadeStatus
+  generatedAtMs: number
 }
 
 export type LyricWord = {
@@ -495,7 +650,6 @@ export type PartyfyApi = {
   sonosStreamStart: () => Promise<SonosStatus>
   sonosStreamStop: () => Promise<SonosStatus>
   onSonosChanged: (cb: (status: SonosStatus) => void) => () => void
-  onVisualizerLevels: (cb: (levels: number[]) => void) => () => void
   /** Windows: PCM-Chunks (Float32 mono @22050 Hz) aus dem WASAPI-Loopback an den Main-Prozess senden. */
   sendVisualizerPcm: (data: Uint8Array) => void
   onVisualizerFrame: (cb: (frame: VisualizerFrame) => void) => () => void
@@ -507,4 +661,20 @@ export type PartyfyApi = {
   hostSetPin: (pin: string) => Promise<{ ok: boolean }>
   getHostStatus: () => Promise<{ hasPin: boolean; unlocked: boolean }>
   quit: () => void
+  /** Host-Steuerfenster (DJ-Deck) öffnen/fokussieren (max. eine Instanz). */
+  openHostWindow: () => Promise<{ ok: boolean }>
+  closeHostWindow: () => Promise<void>
+  minimizeHostWindow: () => Promise<void>
+  getHostSnapshot: () => Promise<HostSnapshot>
+  onHostSnapshot: (cb: (snapshot: HostSnapshot) => void) => () => void
+  /** Typisierter Host-Befehl an den Main-Prozess (Allowlist-Validierung dort). */
+  sendHostCommand: (cmd: HostCommand) => Promise<HostCommandResult>
+  /** TV-Display meldet seinen Zustand an den Main-Prozess (State-Broker). */
+  reportDisplayState: (state: TvDisplayState) => void
+  /** TV-Renderer meldet kompakte Engine-Telemetrie (BPM/Song-State/Hold …). */
+  reportDisplayTelemetry: (report: DisplayTelemetryReport) => void
+  /** Nur TV-Display: Host-Befehle, die der Display-Renderer selbst ausführen muss. */
+  onHostCommand: (cb: (cmd: HostCommand) => void) => () => void
+  /** Nur TV-Display: Durchsage-Banner vom Host anzeigen/ausblenden. */
+  onHostBanner: (cb: (banner: HostBanner | null) => void) => () => void
 }

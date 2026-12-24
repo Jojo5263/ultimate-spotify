@@ -24,6 +24,8 @@ import { chooseHostIp } from '../../hub/sonos.js'
 import { MASTER_SINK_NAME } from '../../hub/config.js'
 import { networkInterfaces } from 'os'
 import {
+  fadeSupported,
+  FADE_UNSUPPORTED_REASON,
   isLinuxPlatform,
   isWindowsPlatform,
   preloadPathFor,
@@ -32,6 +34,14 @@ import {
   unsupportedHubStatus,
   writeSecretFile
 } from './platform'
+import { HostWindowManager, hostBoundsPathFor } from './hostWindow'
+import {
+  isDisplayCommand,
+  mergeTelemetry,
+  telemetryFromFrame,
+  TelemetryThrottler,
+  validateHostCommand
+} from './hostLogic'
 import {
   WindowsSoloistService,
   isLocalSoloistUrl,
@@ -54,11 +64,18 @@ import {
 import type {
   BridgeState,
   DisplayInfo,
+  DisplayTelemetryReport,
+  HostBanner,
+  HostCommand,
+  HostSnapshot,
+  HostTelemetry,
   HubStatus,
   SonosStatus,
   LyricsCandidate,
   LyricsQuery,
   Settings,
+  TvDisplayState,
+  VisualMode,
   WindowMode
 } from '../shared/types'
 
@@ -77,6 +94,7 @@ const DEFAULT_SETTINGS: Settings = {
   visualFormation: 'stage',
   visualIntensity: 1,
   visualQuality: 'auto',
+  visualTargetFps: 60,
   visualOffsetMs: 0,
   visualDim: 45,
   visualGentle: true,
@@ -130,6 +148,10 @@ const screenshotDelay = Number(flagValue('screenshot-delay') ?? 3500)
 const windowed = hasFlag('windowed') || Boolean(screenshotPath)
 const cliDemo = hasFlag('demo')
 const cliDisplayIndex = flagValue('display') !== undefined ? Number(flagValue('display')) : null
+const cliHostDisplayIndex =
+  flagValue('host-display') !== undefined ? Number(flagValue('host-display')) : null
+/** Host-Steuerfenster direkt mitstarten (--host) oder als Preview (--preview=host). */
+const wantHostWindow = hasFlag('host') || flagValue('preview') === 'host'
 
 let settings: Settings = { ...DEFAULT_SETTINGS }
 let mainWindow: BrowserWindow | null = null
@@ -145,6 +167,20 @@ let skipPollTimer: NodeJS.Timeout | null = null
 let skipInFlight = false
 let wakeLockId: number | null = null
 const runtimeOverrides: Partial<Settings> = {}
+
+/* ---- Host-Steuerfenster: State-Broker (genau eine Instanz je Service) ---- */
+let hostManager: HostWindowManager | null = null
+let displayState: TvDisplayState | null = null
+let engineTelemetry: { report: DisplayTelemetryReport; atMs: number } | null = null
+let frameTelemetry: HostTelemetry | null = null
+const telemetryThrottler = new TelemetryThrottler(80)
+let lastHubStatus: HubStatus | null = null
+let lastSonosStatus: SonosStatus | null = null
+let hostBanner: HostBanner | null = null
+let hostBannerTimer: NodeJS.Timeout | null = null
+let hostBannerSeq = 0
+let manualMuted = false
+let manualMuteFraction: number | null = null
 
 function settingsFile(): string {
   return join(app.getPath('userData'), 'settings.json')
@@ -227,10 +263,170 @@ function resolveTargetDisplay(): Electron.Display {
   return screen.getPrimaryDisplay()
 }
 
-function broadcast(channel: string, payload: unknown): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(channel, payload)
+/** Sicheres Senden an ein Fenster: nie auf zerstörte Fenster/WebContents. */
+function sendToWindow(win: BrowserWindow | null, channel: string, payload: unknown): void {
+  if (!win || win.isDestroyed()) return
+  try {
+    const contents = win.webContents
+    if (!contents || contents.isDestroyed()) return
+    contents.send(channel, payload)
+  } catch {
+    // Fenster wurde gerade geschlossen – kein Fehler nach außen.
   }
+}
+
+/**
+ * Interne Updates (State/Settings/Hub/Visualizer) gehen nur ans
+ * TV-Display. Das Host-Fenster erhält stattdessen gebündelte,
+ * gedrosselte Snapshots über pushHostSnapshot() – so werden ihm
+ * z. B. keine ungefilterten 40-FPS-FFT-Frames gespiegelt.
+ */
+function broadcast(channel: string, payload: unknown): void {
+  sendToWindow(mainWindow, channel, payload)
+}
+
+/** TV-Fenster gerade sichtbar? (verborgen oder minimiert = false) */
+function tvWindowVisible(): boolean {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())
+}
+
+/**
+ * Lohnt sich Hintergrundarbeit (ffmpeg-Capture, 43-Hz-FFT, FFT-Frames)?
+ * Nur solange jemand hinsieht: TV-Fenster sichtbar ODER Host-Deck offen.
+ * Ein minimiertes/verborgenes Fenster spart damit ffmpeg, die
+ * FFT-Verarbeitung auf dem Main-Thread und sämtliche Frame-Serialisierung.
+ */
+function backgroundWorkWanted(): boolean {
+  if (hostManager?.isOpen()) return true
+  return tvWindowVisible()
+}
+
+/** Capture-Service an den Sichtbarkeitszustand angleichen (idempotent). */
+function syncBackgroundWork(): void {
+  if (!visualizer) return
+  if (captureNeeded(effectiveSettings()) && backgroundWorkWanted()) {
+    void visualizer.start()
+  } else {
+    visualizer.stop()
+  }
+}
+
+/**
+ * Display-Sperre nur halten, solange wirklich angezeigt wird – ein
+ * minimiertes Fenster darf ruhig zulassen, dass der Laptop einschläft.
+ */
+function syncWakeLock(): void {
+  const want = backgroundWorkWanted()
+  if (want && wakeLockId === null) {
+    try {
+      wakeLockId = powerSaveBlocker.start('prevent-display-sleep')
+    } catch {
+      wakeLockId = null
+    }
+  } else if (!want && wakeLockId !== null) {
+    try {
+      powerSaveBlocker.stop(wakeLockId)
+    } catch {
+      // bereits gestoppt
+    }
+    wakeLockId = null
+  }
+}
+
+/** Aktuellen Host-Snapshot aus den Single-Source-of-Truth-Zuständen bauen. */
+async function currentHostSnapshot(): Promise<HostSnapshot> {
+  const effective = effectiveSettings()
+  if (lastHubStatus === null && hub) {
+    try {
+      const status = isLinuxPlatform() ? await hub.getStatus() : unsupportedHubStatus()
+      lastHubStatus = status
+    } catch {
+      lastHubStatus = null
+    }
+  }
+  const demoBridge = effective.demo ? displayState?.demoState : null
+  const supported = fadeSupported()
+  return {
+    bridge: demoBridge ?? bridge?.state ?? {
+      connected: false,
+      soloistUrl: effective.soloistUrl,
+      auth: { loggedIn: false, isActive: false, deviceName: '' },
+      playback: null,
+      queue: { previous: [], upcoming: [] },
+      history: []
+    },
+    settings: effective,
+    hub: lastHubStatus,
+    sonos: lastSonosStatus,
+    display: displayState,
+    telemetry: mergeTelemetry(frameTelemetry, engineTelemetry?.report ?? null, engineTelemetry?.atMs ?? null, Date.now()),
+    banner: hostBanner,
+    hostStatus: {
+      hasPin: loadHostPin() !== null,
+      unlocked: skipGuard?.isHostUnlocked() ?? false
+    },
+    fade: {
+      supported,
+      unsupportedReason: supported ? undefined : FADE_UNSUPPORTED_REASON,
+      muted: manualMuted
+    },
+    generatedAtMs: Date.now()
+  }
+}
+
+/** Kompakten Snapshot ans Host-Fenster senden – nur solange es offen ist. */
+function pushHostSnapshot(): void {
+  if (!hostManager?.isOpen()) return
+  void currentHostSnapshot()
+    .then((snapshot) => {
+      hostManager?.send('host:snapshot', snapshot)
+    })
+    .catch(() => {
+      // Snapshot ist Best-Effort; der nächste State-Event versucht es erneut.
+    })
+}
+
+/** Durchsage-Banner setzen/ausblenden (TV-Anzeige + Host-Snapshot + Ablauf-Timer). */
+function setHostBanner(banner: HostBanner | null): void {
+  hostBanner = banner
+  if (hostBannerTimer) {
+    clearTimeout(hostBannerTimer)
+    hostBannerTimer = null
+  }
+  if (banner) {
+    const delay = Math.max(0, banner.expiresAtMs - Date.now())
+    hostBannerTimer = setTimeout(() => {
+      hostBannerTimer = null
+      if (hostBanner?.id === banner.id) {
+        hostBanner = null
+        sendToWindow(mainWindow, 'host:banner', null)
+        pushHostSnapshot()
+      }
+    }, delay)
+  }
+  sendToWindow(mainWindow, 'host:banner', banner)
+  pushHostSnapshot()
+}
+
+/**
+ * Manueller Fade/Mute vom Host (pactl-Stream-Pegel, nur Linux).
+ * Der vorige Pegel wird gemerkt und beim Entmuten wiederhergestellt.
+ */
+async function setManualMuted(muted: boolean): Promise<{ ok: boolean; error?: string }> {
+  if (!isLinuxPlatform()) return { ok: false, error: FADE_UNSUPPORTED_REASON }
+  const streamId = await findSpotifyStreamId()
+  if (streamId === null) return { ok: false, error: 'Kein Spotify-Audio-Stream gefunden (pactl).' }
+  if (muted) {
+    manualMuteFraction = await getStreamVolumeFraction(streamId)
+    await setStreamVolumeFraction(streamId, 0)
+    manualMuted = true
+  } else {
+    await setStreamVolumeFraction(streamId, manualMuteFraction ?? 1)
+    manualMuted = false
+    manualMuteFraction = null
+  }
+  pushHostSnapshot()
+  return { ok: true }
 }
 
 function createWindow(): void {
@@ -267,6 +463,17 @@ function createWindow(): void {
     }
   })
 
+  // Sichtbarkeit steuert die Hintergrundlast: beim Minimieren/Verbergen
+  // Capture, FFT und Display-Sperre aus, beim Wiederzeigen wieder an.
+  const onVisibilityChanged = (): void => {
+    syncWakeLock()
+    syncBackgroundWork()
+  }
+  mainWindow.on('show', onVisibilityChanged)
+  mainWindow.on('hide', onVisibilityChanged)
+  mainWindow.on('minimize', onVisibilityChanged)
+  mainWindow.on('restore', onVisibilityChanged)
+
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const current = mainWindow?.webContents.getURL() ?? ''
@@ -282,13 +489,22 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null
+    // Hauptfenster schließt → Host-Fenster sauber mit schließen/destroyen.
+    hostManager?.close()
+    // Kein Fenster mehr sichtbar: Hintergrundlast und Display-Sperre fallen weg.
+    syncWakeLock()
+    syncBackgroundWork()
   })
 
   if (screenshotPath) {
     setTimeout(async () => {
       try {
-        if (!mainWindow) return
-        const image = await mainWindow.webContents.capturePage()
+        // --preview=host: Screenshot zeigt das Host-Steuerfenster.
+        // Ohne diese Flag bleibt das Screenshot-Verhalten unverändert
+        // (Hauptfenster); das Host-Fenster startet nur mit --host/--preview=host.
+        const target = flagValue('preview') === 'host' ? hostManager?.window : mainWindow
+        if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return
+        const image = await target.webContents.capturePage()
         writeFileSync(screenshotPath, image.toPNG())
         console.log(`[partyfy] screenshot written to ${screenshotPath}`)
       } catch (err) {
@@ -478,6 +694,45 @@ async function executeRollback(instr: RollbackInstructionLike): Promise<void> {
   }
 }
 
+/**
+ * Zentraler Settings-Patch-Pfad: Settings-IPC und Host-Steuerfenster
+ * schreiben ausschließlich hierüber (ein Settings-Objekt, ein Save,
+ * eine Broadcast-Runde inkl. Host-Snapshot).
+ */
+function applySettingsPatch(patch: Partial<Settings>): Settings {
+  const previous = effectiveSettings()
+  settings = { ...settings, ...patch }
+  // A deliberate change from the UI wins over the CLI override for this run.
+  for (const key of Object.keys(runtimeOverrides) as (keyof Settings)[]) {
+    if (key in patch) delete runtimeOverrides[key]
+  }
+  saveSettings()
+  const next = effectiveSettings()
+  if (next.soloistUrl !== previous.soloistUrl) {
+    bridge?.setUrl(next.soloistUrl)
+  }
+  if (captureNeeded(next) !== captureNeeded(previous)) {
+    syncBackgroundWork()
+  }
+  if (
+    next.autoFadeEnabled !== previous.autoFadeEnabled ||
+    next.autoFadeSec !== previous.autoFadeSec ||
+    next.autoFadeMode !== previous.autoFadeMode
+  ) {
+    fade?.configure(next.autoFadeEnabled !== false, next.autoFadeSec ?? 4, next.autoFadeMode ?? 'soft')
+  }
+  const guardFieldsChanged =
+    next.hostSkipEnabled !== previous.hostSkipEnabled ||
+    next.hostProtection !== previous.hostProtection ||
+    next.jamSkipGuardEnabled !== previous.jamSkipGuardEnabled
+  if (guardFieldsChanged) {
+    skipGuard?.configure(skipGuardSettingsFrom(next))
+  }
+  broadcast('settings:changed', next)
+  pushHostSnapshot()
+  return next
+}
+
 function registerIpc(): void {
   ipcMain.handle('state:get', (): BridgeState => {    return bridge?.state ?? {
       connected: false,
@@ -493,39 +748,9 @@ function registerIpc(): void {
 
   ipcMain.handle('settings:get', (): Settings => effectiveSettings())
 
-  ipcMain.handle('settings:set', (_event, patch: Partial<Settings>): Settings => {
-    const previous = effectiveSettings()
-    settings = { ...settings, ...patch }
-    // A deliberate change from the UI wins over the CLI override for this run.
-    for (const key of Object.keys(runtimeOverrides) as (keyof Settings)[]) {
-      if (key in patch) delete runtimeOverrides[key]
-    }
-    saveSettings()
-    const next = effectiveSettings()
-    if (next.soloistUrl !== previous.soloistUrl) {
-      bridge?.setUrl(next.soloistUrl)
-    }
-    if (captureNeeded(next) !== captureNeeded(previous)) {
-      if (captureNeeded(next)) void visualizer?.start()
-      else visualizer?.stop()
-    }
-    if (
-      next.autoFadeEnabled !== previous.autoFadeEnabled ||
-      next.autoFadeSec !== previous.autoFadeSec ||
-      next.autoFadeMode !== previous.autoFadeMode
-    ) {
-      fade?.configure(next.autoFadeEnabled !== false, next.autoFadeSec ?? 4, next.autoFadeMode ?? 'soft')
-    }
-    const guardFieldsChanged =
-      next.hostSkipEnabled !== previous.hostSkipEnabled ||
-      next.hostProtection !== previous.hostProtection ||
-      next.jamSkipGuardEnabled !== previous.jamSkipGuardEnabled
-    if (guardFieldsChanged) {
-      skipGuard?.configure(skipGuardSettingsFrom(next))
-    }
-    broadcast('settings:changed', next)
-    return next
-  })
+  ipcMain.handle('settings:set', (_event, patch: Partial<Settings>): Settings =>
+    applySettingsPatch(patch)
+  )
 
   ipcMain.handle('displays:list', (): DisplayInfo[] => listDisplays())
 
@@ -609,7 +834,9 @@ function registerIpc(): void {
     hubSupported ? requireHub().getStatus() : unsupportedHubStatus()
   const broadcastHubStatus = async (): Promise<HubStatus> => {
     const status = await hubStatus()
+    lastHubStatus = status
     broadcast('hub:changed', status)
+    pushHostSnapshot()
     return status
   }
   // Sofort-Skip (kein Voting): Button-Klick skippt direkt.
@@ -635,7 +862,11 @@ function registerIpc(): void {
     unlocked: skipGuard?.isHostUnlocked() ?? false
   }))
 
-  ipcMain.handle('hub:status', () => hubStatus())
+  ipcMain.handle('hub:status', async () => {
+    const status = await hubStatus()
+    lastHubStatus = status
+    return status
+  })
   ipcMain.handle('hub:start', async () => {
     if (!hubSupported) return unsupportedHubStatus()
     await requireHub().start()
@@ -683,7 +914,9 @@ function registerIpc(): void {
   }
   const broadcastSonosStatus = async (lastError: string | null = null): Promise<SonosStatus> => {
     const status = await sonosStatus(lastError)
+    lastSonosStatus = status
     broadcast('sonos:changed', status)
+    pushHostSnapshot()
     return status
   }
   const sonosAction = async (fn: () => Promise<unknown>): Promise<SonosStatus> => {
@@ -696,7 +929,11 @@ function registerIpc(): void {
       return broadcastSonosStatus(message)
     }
   }
-  ipcMain.handle('sonos:status', () => sonosStatus())
+  ipcMain.handle('sonos:status', async () => {
+    const status = await sonosStatus()
+    lastSonosStatus = status
+    return status
+  })
   ipcMain.handle('sonos:discover', () => sonosAction(() => requireSonos().discover()))
   ipcMain.handle('sonos:add', (_event, address: string) =>
     sonosAction(() => requireSonos().addByAddress(String(address ?? '')))
@@ -751,6 +988,114 @@ function registerIpc(): void {
     })
   )
 
+
+  /* ---- Host-Steuerfenster (DJ-Deck) ---- */
+  ipcMain.handle('host-window:open', (): { ok: boolean } => {
+    hostManager?.open()
+    return { ok: true }
+  })
+  ipcMain.handle('host-window:close', (): void => {
+    hostManager?.close()
+  })
+  ipcMain.handle('host-window:minimize', (): void => {
+    hostManager?.minimize()
+  })
+  ipcMain.handle('host:snapshot-get', (): Promise<HostSnapshot> => currentHostSnapshot())
+
+  // TV-Display meldet seinen Zustand (Screen/Szene/Lyrics/Demo-State) –
+  // der Main-Prozess bündelt ihn in den Host-Snapshot (State-Broker).
+  ipcMain.on('display:state', (_event, state: unknown) => {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) return
+    const candidate = state as Partial<TvDisplayState>
+    const screens = ['now-playing', 'idle-qr', 'karaoke']
+    if (typeof candidate.screen !== 'string' || !screens.includes(candidate.screen)) return
+    displayState = candidate as TvDisplayState
+    pushHostSnapshot()
+  })
+
+  // Engine-Telemetrie vom TV-Renderer (BPM/Song-State/Hold …), gedrosselt.
+  ipcMain.on('display:telemetry', (_event, report: unknown) => {
+    if (!report || typeof report !== 'object' || Array.isArray(report)) return
+    engineTelemetry = { report: report as DisplayTelemetryReport, atMs: Date.now() }
+    if (hostManager?.isOpen() && telemetryThrottler.shouldEmit(Date.now())) {
+      pushHostSnapshot()
+    }
+  })
+
+  // Typisierte Host-Befehle: Allowlist-Validierung, dann an Services
+  // oder ans TV-Display weiterreichen. Keine Fake-Playback-Befehle.
+  ipcMain.handle(
+    'host:command',
+    async (_event, raw: unknown): Promise<{ ok: boolean; error?: string }> => {
+      const validation = validateHostCommand(raw)
+      if (!validation.ok) return { ok: false, error: validation.error }
+      const cmd: HostCommand = validation.command
+
+      if (isDisplayCommand(cmd)) {
+        sendToWindow(mainWindow, 'host:command-to-display', cmd)
+        return { ok: true }
+      }
+
+      switch (cmd.type) {
+        case 'force-scene':
+          applySettingsPatch({
+            visualMode: cmd.scene as VisualMode,
+            karaokeVisualsEnabled: true
+          })
+          return { ok: true }
+        case 'auto-director':
+          applySettingsPatch({ visualMode: 'auto', karaokeVisualsEnabled: true })
+          return { ok: true }
+        case 'set-auto-scenes':
+          applySettingsPatch({ visualAutoScenes: cmd.scenes })
+          return { ok: true }
+        case 'visual-settings':
+          applySettingsPatch(cmd.patch)
+          return { ok: true }
+        case 'lyrics-offset': {
+          if (cmd.scope === 'global') {
+            applySettingsPatch({ lyricOffsetMs: cmd.offsetMs })
+          } else {
+            const trackId = bridge?.state.playback?.track?.uri ?? displayState?.demoState?.playback?.track?.uri
+            if (!trackId) return { ok: false, error: 'no-track' }
+            setLyricsOffsetMs(trackId, cmd.offsetMs)
+            pushHostSnapshot()
+          }
+          return { ok: true }
+        }
+        case 'host-skip': {
+          const gate = skipGuard?.canHostSkip() ?? { ok: false as const, error: 'host-disabled' }
+          if (!gate.ok) return { ok: false, error: gate.error }
+          return performSkip('host')
+        }
+        case 'fade-mute':
+          return setManualMuted(cmd.muted)
+        case 'banner-show': {
+          const now = Date.now()
+          hostBannerSeq += 1
+          setHostBanner({
+            id: hostBannerSeq,
+            text: cmd.text,
+            durationSec: cmd.durationSec,
+            shownAtMs: now,
+            expiresAtMs: now + cmd.durationSec * 1000
+          })
+          return { ok: true }
+        }
+        case 'banner-hide':
+          setHostBanner(null)
+          return { ok: true }
+        case 'toggle-tv-fullscreen': {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.setFullScreen(!mainWindow.isFullScreen())
+          }
+          return { ok: true }
+        }
+        default:
+          return { ok: false, error: 'unknown-command' }
+      }
+    }
+  )
 
   ipcMain.handle('window:set-mode', (_event, mode: WindowMode): void => {
     if (!mainWindow) return
@@ -908,7 +1253,10 @@ if (!gotLock) {
     bridge = new SoloistBridge(effectiveSettings().soloistUrl, {
       historyPath: join(app.getPath('userData'), 'play-history.json')
     })
-    bridge.on('state', (state: BridgeState) => broadcast('state:update', state))
+    bridge.on('state', (state: BridgeState) => {
+      broadcast('state:update', state)
+      pushHostSnapshot()
+    })
     bridge.start()
 
     // Windows: lokal verwalteten Soloist mitstarten, wenn der Build
@@ -926,13 +1274,19 @@ if (!gotLock) {
     }
 
     visualizer = new VisualizerService((frame) => {
-      broadcast('visualizer:levels', frame.bands)
-      broadcast('visualizer:frame', frame)
+      // Nur an ein sichtbares TV-Fenster senden: ein minimiertes Fenster
+      // braucht keine 43 strukturiert geklonte Frames pro Sekunde.
+      if (tvWindowVisible()) broadcast('visualizer:frame', frame)
+      // Kompakte Telemetrie fürs DJ-Deck – gedrosselt und NUR, solange
+      // das Host-Fenster offen ist (keine FFT-Spiegelung bei geschlossenem Deck).
+      if (hostManager?.isOpen()) {
+        frameTelemetry = telemetryFromFrame(frame)
+        if (telemetryThrottler.shouldEmit(Date.now())) pushHostSnapshot()
+      }
     })
-    if (captureNeeded(effectiveSettings())) {
-      void visualizer.start()
-    }
-
+    // Capture startet erst, wenn das Fenster tatsächlich sichtbar ist
+    // (syncBackgroundWork wird beim 'show'-Event aufgerufen).
+    syncBackgroundWork()
     skipGuard = new SkipService()
     skipGuard.configure(skipGuardSettingsFrom(effectiveSettings()))
     {
@@ -982,17 +1336,35 @@ if (!gotLock) {
       effectiveSettings().autoFadeMode ?? 'soft'
     )
 
-    try {
-      wakeLockId = powerSaveBlocker.start('prevent-display-sleep')
-    } catch {
-      wakeLockId = null
-    }
+    // Display-Sperre und Capture folgen der Fenster-Sichtbarkeit
+    // (syncWakeLock/syncBackgroundWork beim 'show'-Event bzw. unten).
 
     screen.on('display-added', () => broadcast('displays:changed', listDisplays()))
     screen.on('display-removed', () => broadcast('displays:changed', listDisplays()))
     screen.on('display-metrics-changed', () => broadcast('displays:changed', listDisplays()))
 
     createWindow()
+
+    hostManager = new HostWindowManager({
+      preloadPath: preloadPathFor(__dirname),
+      rendererUrl: process.env['ELECTRON_RENDERER_URL'],
+      indexFilePath: join(__dirname, '../renderer/index.html'),
+      boundsFilePath: hostBoundsPathFor(app.getPath('userData')),
+      getTvDisplayId: () => resolveTargetDisplay().id,
+      requestedDisplayIndex: cliHostDisplayIndex,
+      onClosed: () => {
+        telemetryThrottler.reset()
+        // Host-Deck zu → ggf. nur noch das TV-Fenster über die Last entscheiden.
+        syncWakeLock()
+        syncBackgroundWork()
+      }
+    })
+    if (wantHostWindow) {
+      hostManager.open()
+      syncWakeLock()
+      syncBackgroundWork()
+    }
+
     setupAutoUpdate()
 
     app.on('activate', () => {
@@ -1005,12 +1377,19 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    hostManager?.destroy()
+    hostManager = null
+    if (hostBannerTimer) {
+      clearTimeout(hostBannerTimer)
+      hostBannerTimer = null
+    }
     if (wakeLockId !== null) {
       try {
         powerSaveBlocker.stop(wakeLockId)
       } catch {
         // ignore
       }
+      wakeLockId = null
     }
     bridge?.stop()
     windowsSoloist?.stop()

@@ -1,4 +1,4 @@
-import type { Settings } from '@shared/types'
+import type { BpmGridStrength, Settings } from '@shared/types'
 
 /**
  * Zentrale Klemm-/Grenzwerte der Karaoke-Visuals. Eine Stelle, damit
@@ -131,6 +131,17 @@ export function clampHalftoneStrength(value: number | undefined): number {
 export function clampFixedBpm(value: number | undefined): number {
   if (value === undefined || Number.isNaN(value) || value <= 0) return 0
   return Math.round(clampNumber(value, 60, 180, 0))
+}
+
+/** BPM-Grid-Treue gültig machen (Standard 'balanced', alte settings.json-kompatibel). */
+export function clampBpmGridStrength(value: unknown): BpmGridStrength {
+  return value === 'subtle' || value === 'strict' ? value : 'balanced'
+}
+
+/** Rang der Grid-Treue (subtle < balanced < strict) für Mindest-Stufen-Vergleiche. */
+export function bpmGridStrengthRank(value: unknown): number {
+  const mode = clampBpmGridStrength(value)
+  return mode === 'strict' ? 2 : mode === 'balanced' ? 1 : 0
 }
 
 /** Laser-Stärke 0–2 (Standard 1). */

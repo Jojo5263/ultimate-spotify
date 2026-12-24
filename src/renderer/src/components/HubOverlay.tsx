@@ -5,7 +5,9 @@ import { IconClose, IconDevices, IconPlay, IconPause } from './Icons'
 
 type Props = {
   status: HubStatus | null
-  onClose: () => void
+  onClose?: () => void
+  /** Eingebettet im Host-Steuerfenster statt als Modal-Overlay anzeigen. */
+  inline?: boolean
   onStart: () => void
   onStop: () => void
   onToggle: (sink: string, enabled: boolean) => void
@@ -290,29 +292,17 @@ function SonosSection(props: Pick<Props, 'sonos' | 'onSonosDiscover' | 'onSonosT
 }
 
 export function HubOverlay(props: Props): React.JSX.Element {
-  const { status, onClose, onStart, onStop, onToggle, onDelay, onDefault } = props
+  const { status, onClose, inline = false, onStart, onStop, onToggle, onDelay, onDefault } = props
   const running = Boolean(status?.running)
   const isDefault = Boolean(status && status.defaultSink === status.masterSink)
   const unsupported = status?.supported === false
 
-  return (
-    <motion.div
-      className="sp-hub-backdrop"
-      role="dialog"
-      aria-label="Audio-Hub"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.18 }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
+  const panel = (
       <motion.div
-        className="sp-hub-panel"
-        initial={{ y: 16, scale: 0.98, opacity: 0 }}
-        animate={{ y: 0, scale: 1, opacity: 1 }}
-        exit={{ y: 12, scale: 0.985, opacity: 0 }}
+        className={`sp-hub-panel${inline ? ' sp-hub-panel--inline' : ''}`}
+        initial={inline ? false : { y: 16, scale: 0.98, opacity: 0 }}
+        animate={inline ? undefined : { y: 0, scale: 1, opacity: 1 }}
+        exit={inline ? undefined : { y: 12, scale: 0.985, opacity: 0 }}
         transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
       >
         <div className="sp-hub-head">
@@ -323,9 +313,11 @@ export function HubOverlay(props: Props): React.JSX.Element {
               <p>Eine Quelle — synchron auf alle Ausgänge</p>
             </div>
           </div>
-          <button type="button" className="sp-icon-btn" onClick={onClose} aria-label="Hub schließen">
-            <IconClose width={22} height={22} />
-          </button>
+          {!inline && onClose ? (
+            <button type="button" className="sp-icon-btn" onClick={onClose} aria-label="Hub schließen">
+              <IconClose width={22} height={22} />
+            </button>
+          ) : null}
         </div>
 
         <div className="sp-hub-master">
@@ -406,6 +398,24 @@ export function HubOverlay(props: Props): React.JSX.Element {
           </span>
         </div>
       </motion.div>
+  )
+
+  if (inline) return panel
+
+  return (
+    <motion.div
+      className="sp-hub-backdrop"
+      role="dialog"
+      aria-label="Audio-Hub"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose?.()
+      }}
+    >
+      {panel}
     </motion.div>
   )
 }

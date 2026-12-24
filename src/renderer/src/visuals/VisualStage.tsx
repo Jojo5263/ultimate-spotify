@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { Settings } from '@shared/types'
+import type { DisplayTelemetryReport, Settings } from '@shared/types'
 import type { Palette } from '../hooks/useCoverPalette'
 import { mergeFigures, useCustomFigures } from '../hooks/useFigureAssets'
 import {
@@ -35,7 +35,7 @@ import {
   isConcertProfile
 } from './config'
 import { clonePalette, lerpPalette, paletteFromHslStrings, phrasePalette, presetPalette, type PaletteRgb } from './palette'
-import { QualityScaler } from './quality'
+import { QualityScaler, resolveVisualTargetFps } from './quality'
 import { createScene, type SceneContext, type SceneFx, type VisualScene } from './scenes'
 import { drawHalftonePost, drawTypoEcho } from './canvas13Scenes'
 import { coverFallbackPixels, extractTypoWord } from './viz13Logic'
@@ -54,6 +54,12 @@ export type VisualStageHandle = {
   pulseLyrics: () => void
   /** Lang gezogene Zeile/Pause als sanftes Zusatzsignal melden. */
   setLyricHold: (active: boolean) => void
+  /** Beat-Phase um eine halbe Viertelnote verschieben (Host-Deck). */
+  nudgeHalfBeat: () => void
+  /** Einzelner Drop-Impuls für die Szenen (Host-Deck „Drop-Flash“). */
+  dropFlash: () => void
+  /** Auto-Regie: sofort zur nächsten Szene wechseln (Host-Deck). */
+  advanceScene: () => void
 }
 
 type Props = {
@@ -66,10 +72,16 @@ type Props = {
   lyricText?: string
   /** Songtitel + Artist als Typo-Fallback. */
   trackLabel?: string
+  /** Track-BPM aus der Datenbank/Soloist (falls vorhanden) für den Grid-Lock. */
+  trackBpm?: number
   /** Debug-Overlay: Offset direkt (±20 ms) ändern (persistiert der Aufrufer). */
   onVisualOffsetChange?: (ms: number) => void
   /** Testlabor-Slider: Visual-Einstellungen direkt patchen (persistiert der Aufrufer). */
   onVisualSettingsChange?: (patch: Partial<Settings>) => void
+  /** Laufende Szene an den Aufrufer melden (Host-Deck-State). */
+  onSceneChange?: (scene: string) => void
+  /** Kompakte Engine-Telemetrie (~10 Hz) an den Aufrufer melden (Host-Deck). */
+  onTelemetry?: (report: DisplayTelemetryReport) => void
 }
 
 const FRACTAL_PRESETS = ['fractal:julia', 'fractal:kaleido', 'fractal:waves']
@@ -99,7 +111,7 @@ function smoothstep01(t: number): number {
  * Wird nur gemountet, wenn Visuals aktiv sind.
  */
 export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualStage(
-  { settings, palette, trackKey, coverUrl, lyricText, trackLabel, onVisualOffsetChange, onVisualSettingsChange },
+  { settings, palette, trackKey, coverUrl, lyricText, trackLabel, onVisualOffsetChange, onVisualSettingsChange, onSceneChange, onTelemetry },
   ref
 ) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -140,8 +152,11 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
   const { figures: customFigures } = useCustomFigures(settings.visualFigureSet ?? '')
 
-  const liveRef = useRef({ settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange, onVisualSettingsChange })
-  liveRef.current = { settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange, onVisualSettingsChange }
+  const liveRef = useRef({ settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange, onVisualSettingsChange, onSceneChange, onTelemetry })
+  liveRef.current = { settings, palette, trackKey, coverUrl, lyricText, trackLabel, customFigures, onVisualOffsetChange, onVisualSettingsChange, onSceneChange, onTelemetry }
+  const lastEnergyRef = useRef(0)
+  const lastReportedSceneRef = useRef<string | null>(null)
+  const lastTelemetryReportAtRef = useRef(-Infinity)
 
   // Testlabor (Sync-Debug): synthetische Muster statt Live-Frames.
   // Zustand für die Panel-UI; Spiegel-Ref für den rAF-Tick.
@@ -163,6 +178,15 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
     },
     setLyricHold: (active: boolean) => {
       engineRef.current?.setLyricHold(active)
+    },
+    nudgeHalfBeat: () => {
+      engineRef.current?.nudgeHalfBeat()
+    },
+    dropFlash: () => {
+      engineRef.current?.flashDrop(performance.now())
+    },
+    advanceScene: () => {
+      directorRef.current?.forceNext(performance.now(), lastEnergyRef.current)
     }
   }))
 
@@ -362,6 +386,12 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         lastTs = null
         return
       }
+      // Ziel-Bildrate: Zwischenframes werden übersprungen, bevor irgendeine
+      // Arbeit anfällt. lastTs bleibt dabei unangetastet, damit dt beim
+      // nächsten gerenderten Frame die echte vergangene Zeit abbildet
+      // (Animationen laufen weiter in Echtzeit, nur seltener gerendert).
+      const targetFps = resolveVisualTargetFps(liveRef.current.settings.visualTargetFps)
+      if (targetFps > 0 && lastTs !== null && nowMs - lastTs < 1000 / targetFps - 1) return
       if (lastTs === null) lastTs = nowMs
       const rawDtMs = Math.max(0.001, nowMs - lastTs)
       const dtMs = Math.max(0, Math.min(50, rawDtMs))
@@ -381,6 +411,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
         quality = new QualityScaler(wantedQuality)
         lastCssW = 0
       }
+      quality.setTargetFps(targetFps)
       if (dtMs > 0) quality.observeFps(Math.min(240, 1000 / Math.max(1, dtMs)), dt)
 
       const cssW = root.clientWidth
@@ -493,6 +524,40 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       }
       const audio: FrameAudioState = engine.update(nowMs)
       lab.lastCounts = { kick: audio.kickCount, snare: audio.snareCount, hat: audio.hatCount }
+      lastEnergyRef.current = audio.energy
+
+      // Host-Deck-State: laufende Szene bei Wechsel melden, kompakte
+      // Engine-Telemetrie gedrosselt (~10 Hz) weitermelden. Beides geht
+      // an den Aufrufer (App → Main-State-Broker → Host-Fenster).
+      {
+        const shownScene = transition ? transition.toKey : sceneKeys[activeSlot]
+        if (shownScene && shownScene !== lastReportedSceneRef.current) {
+          lastReportedSceneRef.current = shownScene
+          liveRef.current.onSceneChange?.(shownScene)
+        }
+        if (nowMs - lastTelemetryReportAtRef.current >= 100) {
+          lastTelemetryReportAtRef.current = nowMs
+          liveRef.current.onTelemetry?.({
+            source: testRef.current.active
+              ? 'ambient'
+              : audio.source === 'live'
+                ? lastFrameSourceLabel === 'WASAPI'
+                  ? 'wasapi-loopback'
+                  : 'pipewire'
+                : 'ambient',
+            bpm: audio.bpm,
+            bpmConfidence: audio.bpmConfidence,
+            inputRms: audio.inputRms,
+            inputPeak: audio.inputPeak,
+            inputClipped: audio.inputClipped,
+            kick: audio.kick || audio.kickPulse > 0.12,
+            snare: audio.snare || audio.snarePulse > 0.15 || audio.snareAccentPulse > 0.1,
+            hat: audio.hat || audio.hatPulse > 0.12,
+            hold: audio.isHolding,
+            songState: audio.songState
+          })
+        }
+      }
 
       // Band-Verstärkungen (Bass/Mitten/Höhen) wirken auf die Szenen-Signale,
       // nicht auf Erkennung (Drop/Calm/BPM bleiben am echten Signal).

@@ -1,5 +1,13 @@
-import type { SustainFrameData } from '@shared/types'
-import { clamp01, clampVisualOffsetMs, clampFixedBpm, clampReactionsPerBeat, clampVisualSensitivity } from './config.ts'
+import type { BpmGridStrength, SustainFrameData } from '@shared/types'
+import {
+  bpmGridStrengthRank,
+  clamp01,
+  clampVisualOffsetMs,
+  clampFixedBpm,
+  clampBpmGridStrength,
+  clampReactionsPerBeat,
+  clampVisualSensitivity
+} from './config.ts'
 import { expApproach } from './physics.ts'
 
 /**
@@ -74,6 +82,10 @@ export type AudioState = BandFeatures & {
   bpmConfidence: number
   /** Roher Schätzwert vor der Glättung – steuert das Sub-Beat-Gate (≥0,7). */
   bpmConfidenceRaw: number
+  /** Bekanntes Tempo (dbBpm ohne Drift-Fallback oder festes BPM) ist phasengelockt. */
+  bpmLocked: boolean
+  /** Dieser Beat ist ein synthetischer Grid-/Ghost-Beat (kein echter Kick). */
+  isGridBeat: boolean
   /** Getrennte Onset-Detektoren (Kick/Snare/Hat) mit eigenen Cooldowns. */
   kick: boolean
   kickCount: number
@@ -886,6 +898,106 @@ export function estimateTempoGrid(kickTimesMs: number[]): TempoGridEstimate | nu
   return { bpm: chosen.bpm, confidence, score: chosen.score, phaseMs: chosen.phaseMs, periodMs: chosen.periodMs }
 }
 
+/** Kürzester zirkulärer Abstand zweier Zeitpunkte auf einem Perioden-Gitter (ms). Pure. */
+export function circDistMs(t: number, phase: number, periodMs: number): number {
+  if (!Number.isFinite(periodMs) || periodMs <= 0) return Infinity
+  const r = (((t - phase) % periodMs) + periodMs) % periodMs
+  return Math.min(r, periodMs - r)
+}
+
+export interface PhaseFit {
+  /** Gefittete Grid-Phase in ms (modulo Periode, Roh-Zeitleiste der Kick-Zeitstempel). */
+  phaseMs: number
+  /** Periodendauer des vorgegebenen Tempos in ms. */
+  periodMs: number
+  /** Confidence 0..1 (Score × Sample-Faktor). */
+  confidence: number
+  /** Gewichteter Gauß-Kern-Score gegen das Gitter (σ=45 ms). */
+  score: number
+}
+
+/**
+ * Bekannter-Periode-Phasen-Fit: Statt das Tempo zu suchen (55–190 BPM),
+ * wird bei GEGENBENEM Tempo (dbBpm/fest) nur die Phase φ bestimmt, auf
+ * der die Kick-Zeitstempel im Gitter φ + k·Periode liegen. Zirkuläres
+ * Mittel der Residuen (t mod P) mit Aktualitätsgewichtung 0.94^(n-1-i),
+ * danach 2 Gauß-Verfeinerungsschritte (σ=45 ms). Rastet ab 3 Kicks ein —
+ * deutlich schneller als der volle Tempo-Scan. Pure; null bei <3 Kicks
+ * oder ungültigem BPM.
+ */
+export function estimatePhaseForBpm(kickTimesMs: number[], bpm: number): PhaseFit | null {
+  const n = kickTimesMs.length
+  if (n < 3 || !Number.isFinite(bpm) || bpm <= 0) return null
+  const periodMs = 60000 / bpm
+  if (!Number.isFinite(periodMs) || periodMs <= 0) return null
+  const weights = kickTimesMs.map((_, i) => Math.pow(0.94, n - 1 - i))
+  const weightSum = weights.reduce((a, w) => a + w, 0)
+  const SIGMA_MS = 45
+  const circularMeanPhase = (kernelPhase: number | null): number => {
+    let sx = 0
+    let sy = 0
+    for (let i = 0; i < n; i += 1) {
+      const residue = (((kickTimesMs[i] % periodMs) + periodMs) % periodMs) / periodMs
+      const angle = residue * Math.PI * 2
+      let w = weights[i]
+      if (kernelPhase !== null) {
+        const d = circDistMs(kickTimesMs[i], kernelPhase, periodMs)
+        w *= Math.exp(-0.5 * (d / SIGMA_MS) ** 2)
+      }
+      sx += w * Math.cos(angle)
+      sy += w * Math.sin(angle)
+    }
+    let phase = (Math.atan2(sy, sx) / (Math.PI * 2)) * periodMs
+    if (phase < 0) phase += periodMs
+    return phase
+  }
+  let phase = circularMeanPhase(null)
+  phase = circularMeanPhase(phase)
+  phase = circularMeanPhase(phase)
+  let sum = 0
+  for (let i = 0; i < n; i += 1) {
+    const d = circDistMs(kickTimesMs[i], phase, periodMs)
+    sum += weights[i] * Math.exp(-0.5 * (d / SIGMA_MS) ** 2)
+  }
+  const score = clamp01(weightSum > 0 ? sum / weightSum : 0)
+  const sample = Math.min(1, n / 4)
+  return { phaseMs: phase, periodMs, confidence: clamp01(score * sample), score }
+}
+
+export interface TempoScaledTaus {
+  snareTau: number
+  hatTau: number
+  triggerTau: number
+  downbeatTau: number
+  dropTauMs: number
+  shortTauSec: number
+  longTauSec: number
+  dropCooldownMs: number
+}
+
+/**
+ * Tempo-skalierte Zeitkonstanten für gelockte/feste Tempi: alle Pulse
+ * und Energie-Zeitkonstanten hängen an der Viertelnote. Kalibriert,
+ * sodass 128 BPM nahe an den bisherigen festen Defaults liegt
+ * (Snare ≈120 ms, Hat ≈55 ms, Trigger ≈140 ms, Downbeat ≈260 ms,
+ * Drop ≈900 ms, Short ≈0,45 s, Long ≈2,5 s, Cooldown ≈3,8 s). Pure.
+ */
+export function tempoScaledTaus(bpm: number): TempoScaledTaus {
+  const quarterMs = 60000 / Math.max(1, bpm)
+  const clampRange = (value: number, min: number, max: number): number =>
+    Math.max(min, Math.min(max, value))
+  return {
+    snareTau: clampRange(quarterMs * 0.25, 60, 180),
+    hatTau: clampRange(quarterMs * 0.12, 35, 85),
+    triggerTau: clampRange(quarterMs * 0.3, 60, 200),
+    downbeatTau: clampRange(quarterMs * 0.55, 140, 360),
+    dropTauMs: clampRange(quarterMs * 2.0, 450, 1300),
+    shortTauSec: clampRange((quarterMs / 1000) * 1.0, 0.25, 0.8),
+    longTauSec: clampRange((quarterMs / 1000) * 5.5, 1.2, 4.0),
+    dropCooldownMs: clampRange(quarterMs * 8, 2500, 6000)
+  }
+}
+
 function mean(values: number[]): number {
   if (values.length === 0) return 0
   let sum = 0
@@ -913,6 +1025,7 @@ export function applyDebugFilter(state: AudioState, filter: DebugFilter): AudioS
     impactPulse: 0,
     downbeatPulse: 0,
     isDownbeat: false,
+    isGridBeat: false,
     drop: false,
     dropPulse: 0,
     dropShockPulse: 0,
@@ -947,6 +1060,7 @@ export function applyDebugFilter(state: AudioState, filter: DebugFilter): AudioS
       impactPulse: 0,
       downbeatPulse: 0,
       isDownbeat: false,
+      isGridBeat: false,
       drop: false,
       dropPulse: 0,
       dropShockPulse: 0,
@@ -981,6 +1095,7 @@ export function applyDebugFilter(state: AudioState, filter: DebugFilter): AudioS
     hat: false,
     hatPulse: 0,
     impactPulse: 0,
+    isGridBeat: false,
     drop: false,
     dropPulse: 0,
     dropShockPulse: 0,
@@ -1036,6 +1151,17 @@ export class AudioReactiveEngine {
   private lastSubBeatCount = -1
   private sensitivity = 1
   private fixedBpm = 0
+  // Bekanntes-Tempo-Lock (dbBpm/fixedBpm): Grid-Treue + aufgelöste DB-Periode.
+  private bpmGridStrength: BpmGridStrength = 'balanced'
+  private dbBpmRaw = 0
+  private dbEffectiveBpm: number | null = null
+  private dbAgreed = false
+  private dbDriftFallback = false
+  private pllOutlierStreak = 0
+  private pllOutlierErr = 0
+  private lastGhostGridAt = -Infinity
+  private beatPulseScale = 1
+  private downbeatPulseScale = 1
   private triggerCount = 0
   private lastTriggerDueAt = -Infinity
   private lastTriggerAt = -Infinity
@@ -1160,6 +1286,84 @@ export class AudioReactiveEngine {
     this.fixedBpm = clampFixedBpm(bpm)
   }
 
+  /** BPM-Grid-Treue bei bekanntem Tempo ('subtle'|'balanced'|'strict'). */
+  setBpmGridStrength(mode: unknown): void {
+    this.bpmGridStrength = clampBpmGridStrength(mode)
+  }
+
+  /**
+   * Datenbank-Tempo des aktuellen Tracks (BPM) setzen (0/null = keine
+   * DB-Angabe). Die Auflösung (Oktav-Faktor ×½/×1/×2 gegen die
+   * Live-Schätzung, Drift-Fallback bei >8 % Abweichung) passiert in
+   * resolveDbBpm() – bei Drift gilt wieder das reine Live-Verhalten.
+   */
+  setDbBpm(bpm: number | null | undefined): void {
+    this.dbBpmRaw =
+      typeof bpm === 'number' && Number.isFinite(bpm) && bpm >= 30 && bpm <= 300 ? bpm : 0
+    this.resolveDbBpm()
+  }
+
+  /** Aktuell aufgelöstes DB-Tempo (mit Oktav-Faktor) oder null. */
+  get dbBpm(): number | null {
+    return this.dbDriftFallback ? null : this.dbEffectiveBpm
+  }
+
+  /**
+   * DB-Tempo gegen die Live-Schätzung auflösen: Oktav-Faktor ½/1/2
+   * wählen, der der Live-Schätzung am nächsten liegt; weicht sie um
+   * >8 % ab, liegt ein Drift-Fallback vor (DB wird ignoriert). Ohne
+   * Live-Schätzung gilt das rohe DB-Tempo provisorisch (nicht „agreed").
+   */
+  private resolveDbBpm(): void {
+    this.dbEffectiveBpm = null
+    this.dbAgreed = false
+    this.dbDriftFallback = false
+    if (this.fixedBpm > 0 || this.dbBpmRaw <= 0) return
+    const live = this.bpmSmooth
+    if (live === null || live <= 0 || !Number.isFinite(live)) {
+      this.dbEffectiveBpm = this.dbBpmRaw
+      return
+    }
+    let bestFactor = 1
+    let bestRel = Infinity
+    for (const factor of [0.5, 1, 2]) {
+      const rel = Math.abs(live / (this.dbBpmRaw * factor) - 1)
+      if (rel < bestRel) {
+        bestRel = rel
+        bestFactor = factor
+      }
+    }
+    if (bestRel <= 0.08) {
+      this.dbEffectiveBpm = this.dbBpmRaw * bestFactor
+      this.dbAgreed = true
+    } else {
+      this.dbDriftFallback = true
+    }
+  }
+
+  /** Bekanntes Tempo (fest oder DB ohne Drift-Fallback) in BPM, sonst null. */
+  private knownTempoBpm(): number | null {
+    if (this.fixedBpm > 0) return this.fixedBpm
+    return this.dbDriftFallback || this.dbEffectiveBpm === null ? null : this.dbEffectiveBpm
+  }
+
+  /** Bekanntes Tempo ist gegen die Live-Schätzung bestätigt (oder fest vorgegeben). */
+  private knownTempoAgreed(): boolean {
+    return this.fixedBpm > 0 || this.dbAgreed
+  }
+
+  /** BPM-Lock aktiv: bestätigtes bekanntes Tempo + gesicherte Phase. */
+  private isBpmLocked(): boolean {
+    return this.knownTempoAgreed() && clamp01(this.phaseConfidence) >= 0.45
+  }
+
+  /** Effektive Grid-Treue: bei bekanntem Tempo mindestens 'balanced'. */
+  private effectiveGridStrength(): BpmGridStrength {
+    const chosen = clampBpmGridStrength(this.bpmGridStrength)
+    if (!this.knownTempoAgreed()) return chosen
+    return bpmGridStrengthRank(chosen) >= 1 ? chosen : 'balanced'
+  }
+
   private thresholdFactor(): number {
     const s = this.sensitivity
     const f = s >= 1 ? 1 - (s - 1) * 0.45 : 1 + (1 - s) * 0.9
@@ -1167,7 +1371,9 @@ export class AudioReactiveEngine {
   }
 
   private effectiveBpm(): number {
-    return this.fixedBpm > 0 ? this.fixedBpm : (this.bpmSmooth ?? 116)
+    const known = this.knownTempoBpm()
+    if (known !== null) return known
+    return this.bpmSmooth ?? 116
   }
 
   /** Aktuelle Viertelnote in ms (effektives Tempo). */
@@ -1245,6 +1451,14 @@ export class AudioReactiveEngine {
     this.phaseConfidence = 0
     this.gridPhaseAt = -Infinity
     this.gridPhaseConf = 0
+    this.dbEffectiveBpm = null
+    this.dbAgreed = false
+    this.dbDriftFallback = false
+    this.pllOutlierStreak = 0
+    this.pllOutlierErr = 0
+    this.lastGhostGridAt = -Infinity
+    this.beatPulseScale = 1
+    this.downbeatPulseScale = 1
     this.tracker.reset()
     this.consumedReleaseSeq = 0
     this.lyricHoldTarget = false
@@ -1289,6 +1503,18 @@ export class AudioReactiveEngine {
   /** Lyrics-Zeilenwechsel als dezenten Impuls an die Szenen melden. */
   pulseLyrics(nowMs: number): void {
     this.lyricPulseAt = nowMs
+  }
+
+  /**
+   * Einzelner Drop-Impuls auf Wunsch (Host-Deck „Drop-Flash“): setzt
+   * Drop-Puls/Schock wie bei einer echten Drop-Erkennung, ohne die
+   * Onset-/BPM-Erkennung zu verändern.
+   */
+  flashDrop(nowMs: number): void {
+    this.lastDropAt = nowMs
+    this.dropStartedAt = nowMs
+    this.dropStrength = 1
+    this.lastSnareAccentAt = -Infinity
   }
 
   /** Karaoke-Zusatzsignal: lange Zeile/Pause aktiv (sanftes Zusatzsignal). */
@@ -1396,12 +1622,32 @@ export class AudioReactiveEngine {
         this.prevKick = kickNow
       }
       const kickRise = Math.max(derivedKickRise, kickEnvRise * 1.25)
-      const kickThreshold = this.adaptiveThreshold(this.kickFluxWindow, 1.15) * tFactor
+      let kickThreshold = this.adaptiveThreshold(this.kickFluxWindow, 1.15) * tFactor
       this.kickFluxWindow.push(kickRise)
       if (this.kickFluxWindow.length > FLUX_WINDOW) this.kickFluxWindow.shift()
 
       const kickLevelFloor = ONSET_CONFIG.kick.levelFloor * tFactor
-      const kickFluxFloor = ONSET_CONFIG.kick.fluxFloor * tFactor
+      let kickFluxFloor = ONSET_CONFIG.kick.fluxFloor * tFactor
+
+      // Beat-Window-Gating (nur bei gelocktem bekannten Tempo): Roh-Kicks
+      // nahe der nächsten Grid-Position leichter durchlassen (echte leise
+      // Kicks), Off-Beat-Swells zwischen den Schlägen schwerer machen.
+      const gateBpm = this.knownTempoBpm()
+      if (gateBpm !== null && this.isBpmLocked() && this.phaseAnchorAt !== -Infinity) {
+        const gatePeriodMs = 60000 / gateBpm
+        const gridRef = this.phaseAnchorAt + this.beatShiftBeats * gatePeriodMs
+        const distNorm = circDistMs(nowMs + delay, gridRef, gatePeriodMs) / gatePeriodMs
+        const strength = this.effectiveGridStrength()
+        const onWindow = strength === 'strict' ? 0.15 : 0.18
+        let gateScale = 1
+        if (distNorm <= onWindow) {
+          gateScale = strength === 'strict' ? 0.78 : strength === 'balanced' ? 0.85 : 0.92
+        } else if (distNorm > 0.22) {
+          gateScale = strength === 'strict' ? 1.4 : strength === 'balanced' ? 1.25 : 1.1
+        }
+        kickThreshold *= gateScale
+        kickFluxFloor *= gateScale
+      }
       const kickStrong =
         kickNow !== null
           ? kickNow > kickLevelFloor
@@ -1412,9 +1658,10 @@ export class AudioReactiveEngine {
         kickRise > kickFluxFloor &&
         features.energy > 0.06 &&
         kickStrong
+      const knownBpmForKick = this.knownTempoBpm()
       const quarter =
-        this.fixedBpm > 0
-          ? 60000 / this.fixedBpm
+        knownBpmForKick !== null
+          ? 60000 / knownBpmForKick
           : this.bpmSmooth !== null
             ? 60000 / this.bpmSmooth
             : 0
@@ -1529,11 +1776,26 @@ export class AudioReactiveEngine {
       gated = this.gatedAcc >= 1 - 1e-9
       if (gated) this.gatedAcc -= 1
     }
-    const periodMs = this.fixedBpm > 0 ? 60000 / this.fixedBpm : (this.bpmSmooth !== null ? 60000 / this.bpmSmooth : 500)
+    const knownBpm = this.knownTempoBpm()
+    const periodMs = knownBpm !== null ? 60000 / knownBpm : (this.bpmSmooth !== null ? 60000 / this.bpmSmooth : 500)
     this.pendingBeats.push({ t: nowMs + delay, barBeat, impact, gated, periodMs })
   }
 
   private recomputeBpmConfidence(): void {
+    // Bekannte Periode (dbBpm ohne Drift-Fallback oder festes BPM):
+    // Phase direkt fitten statt Tempo-Scan – rastet ab 3 Kicks ein und
+    // speist die PLL-Anker-Initialisierung (gridPhaseAt/gridPhaseConf).
+    const knownBpm = this.knownTempoBpm()
+    if (knownBpm !== null && this.kickTimesMs.length >= 3) {
+      const fit = estimatePhaseForBpm(this.kickTimesMs, knownBpm)
+      if (fit) {
+        const lastKick = this.kickTimesMs[this.kickTimesMs.length - 1]
+        const k = Math.floor((lastKick - fit.phaseMs) / fit.periodMs)
+        const latestGridRaw = fit.phaseMs + k * fit.periodMs
+        this.gridPhaseAt = latestGridRaw + this.offsetMs
+        this.gridPhaseConf = fit.confidence
+      }
+    }
     if (this.fixedBpm > 0) {
       this.bpmConfidenceTarget = 1
       return
@@ -1559,9 +1821,12 @@ export class AudioReactiveEngine {
     const target = Math.max(50, Math.min(190, estimate.bpm))
     this.bpmSmooth = this.bpmSmooth === null ? target : this.bpmSmooth + (target - this.bpmSmooth) * 0.35
     this.bpmConfidenceTarget = estimate.confidence
+    // DB-Auflösung mit der frisch geschätzten Live-Periode fortschreiben.
+    this.resolveDbBpm()
     // Grid-Phase für die PLL-Anker-Initialisierung vormerken
     // (letzter gefitteter Grid-Punkt auf der verzögerten Zeitleiste).
-    if (grid && estimate === grid && grid.confidence >= 0.7 && this.kickTimesMs.length > 0) {
+    // Bei bekanntem Tempo hat der Phasen-Fit oben Vorrang.
+    if (knownBpm === null && grid && estimate === grid && grid.confidence >= 0.7 && this.kickTimesMs.length > 0) {
       const lastKick = this.kickTimesMs[this.kickTimesMs.length - 1]
       const k = Math.floor((lastKick - grid.phaseMs) / grid.periodMs)
       const latestGridRaw = grid.phaseMs + k * grid.periodMs
@@ -1664,7 +1929,11 @@ export class AudioReactiveEngine {
 
   /**
    * PLL-artige Fortschreibung der Phasenanker (im verzögerten Audio-Zeit-
-   * raum): Anker folgt dem vorhergesagten Beat plus 70 % des Fehlers.
+   * raum): Anker folgt dem vorhergesagten Beat plus alpha-Anteil des
+   * Fehlers. Ohne Lock alpha=0,7 (wie bisher); bei gelocktem bekanntem
+   * Tempo deutlich träger (subtle 0,45 / balanced 0,25 / strict 0,15),
+   * große Ausreißer werden gedämpft, bis 4 konsistente Kicks sauber
+   * neu einrasten lassen.
    */
   private advanceAnchors(dueAt: number, gated: boolean, periodMs: number, isBeat: boolean): void {
     if (isBeat) {
@@ -1688,7 +1957,35 @@ export class AudioReactiveEngine {
           -periodMs / 2,
           Math.min(periodMs / 2, dueAt - (this.phaseAnchorAt + periodMs))
         )
-        this.phaseAnchorAt = dueAt - err * 0.3
+        const locked = this.isBpmLocked()
+        const strength = this.effectiveGridStrength()
+        let alpha = 0.7
+        if (locked) {
+          alpha = strength === 'strict' ? 0.15 : strength === 'balanced' ? 0.25 : 0.45
+        }
+        let correction = err * (1 - alpha)
+        if (locked && strength !== 'subtle' && Math.abs(err) > periodMs * 0.35) {
+          // Großer Ausreißer: Korrektur dämpfen, außer 4 konsistente Kicks
+          // in Folge mit ähnlicher Verschiebung zeigen echten Phasensprung.
+          if (
+            this.pllOutlierStreak > 0 &&
+            Math.sign(err) === Math.sign(this.pllOutlierErr) &&
+            Math.abs(err - this.pllOutlierErr) <= periodMs * 0.1
+          ) {
+            this.pllOutlierStreak += 1
+          } else {
+            this.pllOutlierStreak = 1
+          }
+          this.pllOutlierErr = err
+          if (this.pllOutlierStreak >= 4) {
+            this.pllOutlierStreak = 0
+          } else {
+            correction = Math.max(-periodMs * 0.12, Math.min(periodMs * 0.12, correction))
+          }
+        } else {
+          this.pllOutlierStreak = 0
+        }
+        this.phaseAnchorAt = dueAt - correction
         const confTarget = clamp01(1 - Math.abs(predictedErr) / (periodMs * 0.5))
         this.phaseConfidence += (confTarget - this.phaseConfidence) * 0.35
       }
@@ -1707,7 +2004,11 @@ export class AudioReactiveEngine {
 
   /** Können freie Sub-Beat-Clock-Trigger sicher laufen? Nutzt den rohen Zielwert, nicht die geglättete Anzeige. */
   private canRunSubGrid(): boolean {
-    return this.fixedBpm > 0 || clamp01(this.bpmConfidenceTarget) >= ONSET_CONFIG.subGridConfidence
+    return (
+      this.fixedBpm > 0 ||
+      this.isBpmLocked() ||
+      clamp01(this.bpmConfidenceTarget) >= ONSET_CONFIG.subGridConfidence
+    )
   }
 
   update(nowMs: number): AudioState {
@@ -1761,8 +2062,11 @@ export class AudioReactiveEngine {
       this.envBands[i] = clamp01(expApproach(currentBand, targetBand, dt, tauBand))
     }
 
+    this.resolveDbBpm()
     const bpmNow = this.effectiveBpm()
     const periodMs = 60000 / bpmNow
+    const bpmLocked = this.isBpmLocked()
+    const scaledTaus = bpmLocked || this.fixedBpm > 0 ? tempoScaledTaus(Math.max(1, bpmNow)) : null
 
     // BPM-Confidence: Der Zielwert verfällt bei langer Kick-Stille nur
     // langsam (Timeout max(4 s, 6 Perioden), Zerfall τ≈2,5 s); die
@@ -1793,9 +2097,10 @@ export class AudioReactiveEngine {
     // gehaltenen Tons auszuschließen.
     const hold = this.tracker.sample(nowMs, delay)
 
-    // Energie-Verläufe für Drop-/Breakdown-Erkennung.
-    const shortK = 1 - Math.exp(-dt / 0.45)
-    const longK = 1 - Math.exp(-dt / 2.5)
+    // Energie-Verläufe für Drop-/Breakdown-Erkennung. Bei gelocktem/festem
+    // Tempo an die Viertelnote gekoppelt, sonst die bisherigen Festwerte.
+    const shortK = 1 - Math.exp(-dt / (scaledTaus ? scaledTaus.shortTauSec : 0.45))
+    const longK = 1 - Math.exp(-dt / (scaledTaus ? scaledTaus.longTauSec : 2.5))
     this.shortEnergy += (this.env.energy - this.shortEnergy) * shortK
     this.longEnergy += (this.env.energy - this.longEnergy) * longK
     let drop = false
@@ -1807,7 +2112,7 @@ export class AudioReactiveEngine {
       !hold.isHolding &&
       lowHeavy &&
       engineAgeMs > 2500 &&
-      nowMs - this.lastDropAt > 4000 &&
+      nowMs - this.lastDropAt > (scaledTaus ? scaledTaus.dropCooldownMs : 4000) &&
       this.shortEnergy > this.longEnergy * 1.45 + 0.08 &&
       this.shortEnergy > 0.45
     ) {
@@ -1819,7 +2124,9 @@ export class AudioReactiveEngine {
       this.lastSnareAccentAt = -Infinity
     }
     const dropPulse =
-      this.dropStartedAt === -Infinity ? 0 : this.dropStrength * Math.exp(-(nowMs - this.dropStartedAt) / 900)
+      this.dropStartedAt === -Infinity
+        ? 0
+        : this.dropStrength * Math.exp(-(nowMs - this.dropStartedAt) / (scaledTaus ? scaledTaus.dropTauMs : 900))
     const dropAgeMs = this.dropStartedAt === -Infinity ? Infinity : nowMs - this.dropStartedAt
     const dropShockPulse =
       dropAgeMs >= Infinity || dropAgeMs > ONSET_CONFIG.dropShockMs
@@ -1839,13 +2146,24 @@ export class AudioReactiveEngine {
       beat = true
       kick = true
       const visualAt = Math.max(due.t, nowMs)
+      // Echter Kick direkt auf einem gerade gefeuerten Ghost-Beat: Taktzähler
+      // nicht doppelt hochzählen – nur PLL-Anker nachführen und den echten
+      // Kick (kick/kickPulse/kickCount) ehrlich auslösen.
+      const duePeriod = due.periodMs || periodMs
+      const snappedToGhost =
+        this.lastGhostGridAt !== -Infinity && Math.abs(due.t - this.lastGhostGridAt) <= duePeriod * 0.28
       this.lastBeatDueAt = due.t
       this.lastKickDueAt = due.t
       this.lastBeatVisualAt = visualAt
       this.lastKickVisualAt = visualAt
-      this.lastBarBeat = due.barBeat
       this.lastImpact = due.impact
-      this.beatCount += 1
+      this.beatPulseScale = 1
+      if (!snappedToGhost) {
+        this.lastBarBeat = due.barBeat
+        this.beatCount += 1
+      } else {
+        this.lastGhostGridAt = -Infinity
+      }
       this.kickCount += 1
       this.advanceAnchors(due.t, due.gated, due.periodMs, true)
       if (due.barBeat === 0) {
@@ -1853,6 +2171,7 @@ export class AudioReactiveEngine {
         this.lastDownbeatAt = due.t
         this.lastDownbeatAtRaw = due.t
         this.lastDownbeatVisualAt = visualAt
+        this.downbeatPulseScale = 1
       }
       if (due.gated) {
         this.triggerCount += 1
@@ -1889,6 +2208,43 @@ export class AudioReactiveEngine {
       } else break
     }
 
+    // Ghost-Beats: Das Grid läuft im Breakdown (gefilterte/ausgesparte Kicks)
+    // auf der vorhergesagten Position rhythmisch weiter – bei aktiver Musik
+    // (recentFrame + Energie), niemals in Stille. Zählt beatCount/Takt/Phrase
+    // weiter, erhöht aber weder rawKickCount noch kickCount/kickPulse.
+    let isGridBeat = false
+    if (
+      bpmLocked &&
+      this.phaseAnchorAt !== -Infinity &&
+      clamp01(this.phaseConfidence) >= 0.5 &&
+      recentFrame &&
+      this.env.energy >= 0.08 &&
+      this.lastBeatDueAt !== -Infinity &&
+      nowMs - this.lastBeatDueAt >= periodMs * 1.12
+    ) {
+      const gridIndex = Math.max(1, Math.floor((nowMs - this.phaseAnchorAt) / periodMs))
+      const gridAt = this.phaseAnchorAt + gridIndex * periodMs
+      if (gridAt > this.lastGhostGridAt && gridAt <= nowMs + periodMs * 0.5) {
+        const strength = this.effectiveGridStrength()
+        const baseScale = strength === 'strict' ? 0.85 : strength === 'balanced' ? 0.65 : 0.35
+        const scale = clamp01(baseScale * clamp01(this.env.energy / 0.25))
+        beat = true
+        isGridBeat = true
+        this.beatCount += 1
+        this.lastBarBeat = (this.lastBarBeat + 1) % 4
+        this.lastBeatDueAt = gridAt
+        this.lastBeatVisualAt = Math.max(gridAt, nowMs)
+        this.beatPulseScale = scale
+        this.lastGhostGridAt = gridAt
+        if (this.lastBarBeat === 0) {
+          isDownbeat = true
+          this.lastDownbeatAt = gridAt
+          this.lastDownbeatVisualAt = Math.max(gridAt, nowMs)
+          this.downbeatPulseScale = scale
+        }
+      }
+    }
+
     // Ambient-Fallback nur ohne Live-Frames – Live-Stille bleibt live/leise!
     if (!recentFrame && w < 0.5 && this.ambientBeatDue(nowMs - delay)) {
       beat = true
@@ -1906,6 +2262,7 @@ export class AudioReactiveEngine {
       this.lastBeatVisualAt = nowMs
       this.lastKickVisualAt = nowMs
       this.lastTriggerVisualAt = nowMs
+      this.beatPulseScale = 1
       this.rawKickCount += 1
       this.kickCount += 1
       if (barBeat === 0) {
@@ -1913,6 +2270,7 @@ export class AudioReactiveEngine {
         this.lastDownbeatAt = nowMs
         this.lastDownbeatAtRaw = nowMs
         this.lastDownbeatVisualAt = nowMs
+        this.downbeatPulseScale = 1
       }
       this.advanceAnchors(nowMs, true, periodMs, true)
     }
@@ -1973,17 +2331,19 @@ export class AudioReactiveEngine {
     const pulseAge = (visualAt: number, tau: number): number =>
       visualAt === -Infinity ? 0 : Math.exp(-Math.max(0, nowMs - visualAt) / tau)
     const kickPulse = clamp01(pulseAge(this.lastKickVisualAt, kickTau))
-    const beatPulse = clamp01(pulseAge(this.lastBeatVisualAt, kickTau))
-    const snarePulse = clamp01(pulseAge(this.lastSnareVisualAt, 120))
-    const hatPulse = clamp01(pulseAge(this.lastHatVisualAt, 55))
+    const beatPulse = clamp01(pulseAge(this.lastBeatVisualAt, kickTau) * this.beatPulseScale)
+    const snarePulse = clamp01(pulseAge(this.lastSnareVisualAt, scaledTaus ? scaledTaus.snareTau : 120))
+    const hatPulse = clamp01(pulseAge(this.lastHatVisualAt, scaledTaus ? scaledTaus.hatTau : 55))
     const snareAccentAge = nowMs - this.lastSnareAccentAt
     const snareAccentPulse =
       snareAccentAge >= 0 && snareAccentAge <= ONSET_CONFIG.snareAccentMaxMs
         ? clamp01(Math.exp(-snareAccentAge / 110))
         : 0
-    const triggerPulse = clamp01(pulseAge(this.lastTriggerVisualAt, 140))
+    const triggerPulse = clamp01(pulseAge(this.lastTriggerVisualAt, scaledTaus ? scaledTaus.triggerTau : 140))
     const impactPulse = clamp01(this.lastImpact * kickPulse)
-    const downbeatPulse = clamp01(pulseAge(this.lastDownbeatVisualAt, 260))
+    const downbeatPulse = clamp01(
+      pulseAge(this.lastDownbeatVisualAt, scaledTaus ? scaledTaus.downbeatTau : 260) * this.downbeatPulseScale
+    )
     const lyricPulse = this.lyricPulseAt === -Infinity ? 0 : Math.exp(-(nowMs - this.lyricPulseAt) / 650)
     const heroActive = !hold.isHolding && (dropShockPulse > 0.05 || snareAccentPulse > 0.05)
 
@@ -2048,6 +2408,8 @@ export class AudioReactiveEngine {
       phaseConfidence: this.fixedBpm > 0 ? 1 : clamp01(this.phaseConfidence),
       bpmConfidence: this.fixedBpm > 0 ? 1 : clamp01(this.bpmConfidence),
       bpmConfidenceRaw: this.fixedBpm > 0 ? 1 : clamp01(this.bpmConfidenceTarget),
+      bpmLocked,
+      isGridBeat,
       kick,
       kickCount: this.kickCount,
       kickPulse,

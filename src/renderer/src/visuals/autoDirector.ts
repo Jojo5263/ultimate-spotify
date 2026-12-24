@@ -99,6 +99,16 @@ export type DirectorUpdateOptions = {
   beatPhase?: number
   macroEnergy?: number
   songState?: string
+  /** BPM-Lock der Engine (dbBpm/fest + Phase gesichert). */
+  bpmLocked?: boolean
+  /** Phasen-Confidence der Engine (0..1). */
+  phaseConfidence?: number
+  /** In diesem Frame fiel ein Downbeat (Beat 1 des Takts). */
+  isDownbeat?: boolean
+  /** Beat-Position im Takt (0 = Downbeat). */
+  barBeat?: number
+  /** Viertelnoten-Dauer in ms (für die Downbeat-Wartezeit). */
+  beatPeriodMs?: number
 }
 
 const CONCERT_DROP_CROSSFADE_MS = 600
@@ -124,6 +134,8 @@ export class AutoDirector {
   private lastPhraseIndex: number | null = null
   private lastBarIndex: number | null = null
   private phraseSwitches: number[] = []
+  /** Seit wann ein regulärer Wechsel im BPM-Lock auf den Downbeat wartet. */
+  private pendingRotationSince: number | null = null
 
   constructor(config: Partial<AutoDirectorConfig> = {}, pool: string[] = [...AUTO_SCENES]) {
     this.config = { ...DEFAULT_DIRECTOR_CONFIG, ...config }
@@ -170,6 +182,7 @@ export class AutoDirector {
     this.lastPhraseIndex = null
     this.lastBarIndex = null
     this.phraseSwitches = []
+    this.pendingRotationSince = null
     return pick
   }
 
@@ -244,6 +257,26 @@ export class AutoDirector {
       this.pool,
       SCENE_CATEGORIES
     )
+  }
+
+  /**
+   * Manueller Szenenwechsel durch die Regie (Host-Deck „Nächste Szene“):
+   * überspringt die Mindest-Verweildauer und startet sofort den
+   * Crossfade zur nächsten Pool-Szene. Gibt die neue Szene zurück.
+   */
+  forceNext(nowMs: number, energy = 0.5): string {
+    this.everStarted = true
+    this.pendingRotationSince = null
+    if (this.pool.length < 2) return this.active
+    // Laufenden Crossfade sofort als abgeschlossen betrachten.
+    this.transition = null
+    const next = this.pickNext(energy)
+    this.transition = { from: this.active, to: next, at: nowMs, dur: this.config.crossfadeMs }
+    this.active = next
+    this.sceneStartedAt = nowMs
+    this.lastSwitchAt = nowMs
+    this.phraseSwitches.push(nowMs)
+    return next
   }
 
   update(nowMs: number, energy: number, options: DirectorUpdateOptions = {}): DirectorDecision {
@@ -333,6 +366,26 @@ export class AutoDirector {
     if (!rotationDue) {
       return { active: this.active, changedTo: null, transitioning: false }
     }
+
+    // BPM-Lock: reguläre (Timer-)Wechsel auf die nächste Downbeat-Grenze
+    // planen – maximal ~2 Takte Wartezeit, danach Fallback-Wechsel.
+    // Manuelle Wechsel (forceNext) und Drop-Cuts sind davon unberührt.
+    const lockActive =
+      options.bpmLocked === true && (options.phaseConfidence ?? 0) >= 0.5 && energy >= 0.08
+    if (lockActive) {
+      const downbeatNow = options.isDownbeat === true || options.barBeat === 0
+      if (!downbeatNow) {
+        if (this.pendingRotationSince === null) this.pendingRotationSince = nowMs
+        const maxWaitMs =
+          options.beatPeriodMs && options.beatPeriodMs > 0
+            ? Math.max(1500, Math.min(9000, options.beatPeriodMs * 2))
+            : 6000
+        if (nowMs - this.pendingRotationSince < maxWaitMs) {
+          return { active: this.active, changedTo: null, transitioning: false }
+        }
+      }
+    }
+    this.pendingRotationSince = null
 
     const next = this.pickNext(energy)
     this.transition = { from: this.active, to: next, at: nowMs, dur: this.config.crossfadeMs }

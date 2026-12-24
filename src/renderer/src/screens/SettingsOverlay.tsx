@@ -28,6 +28,7 @@ import { PRESET_PALETTES } from '../visuals/palette'
 import { subscribeVisualFrames } from '../visuals/visualFrameFeed'
 import { AUTO_SCENES, SCENE_CATEGORIES, resolveAutoPool } from '../visuals/autoDirector'
 import { sceneDisplayName } from '../visuals/scenes'
+import { resolveVisualTargetFps } from '../visuals/quality'
 
 const SCENE_CATEGORY_LABELS: Record<string, string> = {
   fractal: 'Fraktal',
@@ -104,9 +105,10 @@ type Props = {
   settings: Settings
   onClose: () => void
   onOpenHub?: () => void
+  onOpenHostWindow?: () => void
 }
 
-export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.JSX.Element {
+export function SettingsOverlay({ settings, onClose, onOpenHub, onOpenHostWindow }: Props): React.JSX.Element {
   const [draft, setDraft] = useState<Settings>(settings)
   const [displays, setDisplays] = useState<DisplayInfo[]>([])
   const [saving, setSaving] = useState(false)
@@ -914,6 +916,34 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
             </div>
             <div className="sp-field-hint">Auto senkt die interne Auflösung, wenn die Bildrate unter ~45 FPS fällt.</div>
 
+            <div className="sp-mode-toggle" role="radiogroup" aria-label="Ziel-Bildrate" style={{ marginTop: 10 }}>
+              {(
+                [
+                  [0, 'Anzeige-Takt'],
+                  [30, '30 FPS'],
+                  [60, '60 FPS']
+                ] as Array<[number, string]>
+              ).map(([value, label]) => {
+                const active = resolveVisualTargetFps(draft.visualTargetFps ?? 60) === value
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={active ? 'is-active' : ''}
+                    onClick={() => update('visualTargetFps', value)}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="sp-field-hint">
+              Bildrate begrenzt die GPU-Last: 30 FPS halbiert die Rechenmenge, „Anzeige-Takt“ folgt dem
+              Bildschirm (z. B. 120 Hz – spürbar mehr Akku-/Wärmebedarf).
+            </div>
+
             <div style={{ marginTop: 10 }}>
               <label>Farbquelle</label>
               <div className="sp-mode-toggle" role="radiogroup" aria-label="Farbquelle">
@@ -1026,6 +1056,21 @@ export function SettingsOverlay({ settings, onClose, onOpenHub }: Props): React.
               <div className="sp-settings-row-actions">
                 <button type="button" className="sp-btn sp-btn--ghost" onClick={onOpenHub}>
                   Audio-Hub öffnen (H)
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="sp-field">
+            <label>Host-Steuerfenster (DJ-Deck)</label>
+            <div className="sp-field-hint">
+              Zweites Fenster für Laptop/Zweitbildschirm: steuert TV-Screen, Visuals, Lyrics und Audio-Hub –
+              das TV-Fenster bleibt ein sauberes Vollbild-Display.
+            </div>
+            {onOpenHostWindow ? (
+              <div className="sp-settings-row-actions">
+                <button type="button" className="sp-btn sp-btn--ghost" onClick={onOpenHostWindow}>
+                  Host-Steuerfenster öffnen (Strg+Shift+D)
                 </button>
               </div>
             ) : null}

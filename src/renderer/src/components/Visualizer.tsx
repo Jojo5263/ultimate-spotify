@@ -1,9 +1,11 @@
 import { useEffect, useRef } from 'react'
+import { subscribeVisualFrames } from '../visuals/visualFrameFeed'
 
 /**
  * Leiser Audio-Visualizer als Hintergrund: 24 Pegelbänder vom Main-Prozess
  * (PipeWire-Monitor-FFT), weich interpoliert per rAF gezeichnet.
  * Reines Dekor – bei Stille praktisch unsichtbar.
+ * Abo läuft über den gemeinsamen Frame-Feed (ein IPC-Listener pro Fenster).
  */
 export function VisualizerBackground(): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -11,8 +13,8 @@ export function VisualizerBackground(): React.JSX.Element {
   const smoothRef = useRef<number[]>([])
 
   useEffect(() => {
-    return window.partyfy?.onVisualizerLevels((levels) => {
-      levelsRef.current = levels
+    return subscribeVisualFrames((frame) => {
+      levelsRef.current = frame.bands
     })
   }, [])
 

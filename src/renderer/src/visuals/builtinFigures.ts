@@ -9,10 +9,15 @@ import manifest from './defaultFigures/manifest.json' with { type: 'json' }
  * Mitgelieferte Standard-Figuren („Animals“): Die Bilddateien liegen als
  * echte Assets im Bundle (defaultFigures/animals/) und werden beim ersten
  * Start in eine leere Figurenbibliothek übernommen (siehe
- * seedDefaultFiguresIfEmpty). Als Data-URIs inline importiert, damit das
- * Übernehmen auch aus dem gepackten file://-Renderer zuverlässig
- * funktioniert (kein fetch nötig) – dafür wächst das Bundle um die
- * Bilddaten (~6 MB GIFs).
+ * seedDefaultFiguresIfEmpty).
+ *
+ * Die Data-URIs werden bewusst NICHT inline in den Haupt-Chunk gebündelt
+ * (das wären ~8,5 MB base64 in einer JS-Datei, die bei jedem Start
+ * geparst werden muss), sondern per dynamischem Import nachgeladen – und
+ * zwar nur, wenn überhaupt erst gesät wird (erster Start). Danach stehen
+ * die Figuren in der Bibliothek (IndexedDB) und die Chunks bleiben ungeladen.
+ * Data-URI statt URL, damit das Übernehmen auch aus dem gepackten
+ * file://-Renderer funktioniert (kein fetch nötig).
  */
 export type BundledFigureEntry = DefaultFigureSeed & { file: string; mime: string }
 
@@ -24,13 +29,19 @@ const entries = (manifest as { figures: BundledFigureEntry[] }).figures
 // Aufruf in der Funktion weiterhin statisch.
 let cachedDataUrls: Record<string, string> | null = null
 
-function loadDataUrls(): Record<string, string> {
+async function loadDataUrls(): Promise<Record<string, string>> {
   if (!cachedDataUrls) {
-    cachedDataUrls = import.meta.glob('./defaultFigures/animals/*', {
-      eager: true,
+    const loaders = import.meta.glob('./defaultFigures/animals/*', {
       query: '?inline',
       import: 'default'
-    }) as Record<string, string>
+    }) as Record<string, () => Promise<string>>
+    const urls: Record<string, string> = {}
+    await Promise.all(
+      Object.entries(loaders).map(async ([key, load]) => {
+        urls[key] = await load()
+      })
+    )
+    cachedDataUrls = urls
   }
   return cachedDataUrls
 }
@@ -40,8 +51,8 @@ export const BUNDLED_DEFAULT_FIGURES: BundledFigureEntry[] = entries
 export const DEFAULT_FIGURES_SEEDED_KEY = 'ultimate-spotify:default-figures-seeded-v1'
 
 /** Inline-Data-URI einer gebündelten Datei (per Dateinameend-Suche). */
-export function bundledFigureDataUrl(file: string): string | null {
-  const urls = loadDataUrls()
+export async function bundledFigureDataUrl(file: string): Promise<string | null> {
+  const urls = await loadDataUrls()
   const key = Object.keys(urls).find((k) => k.endsWith('/' + file))
   return key ? urls[key] : null
 }
@@ -59,11 +70,11 @@ export function dataUrlToBlob(dataUrl: string, fallbackMime = 'application/octet
 }
 
 /** Blob einer gebündelten Standard-Figur laden. */
-export function loadBundledFigureBlob(entry: DefaultFigureSeed): Promise<Blob> {
+export async function loadBundledFigureBlob(entry: DefaultFigureSeed): Promise<Blob> {
   const bundled = entry as BundledFigureEntry
-  const url = bundledFigureDataUrl(bundled.file)
-  if (!url) return Promise.reject(new Error(`Gebündelte Figur fehlt: ${bundled.file}`))
-  return Promise.resolve(dataUrlToBlob(url, bundled.mime || 'image/gif'))
+  const url = await bundledFigureDataUrl(bundled.file)
+  if (!url) throw new Error(`Gebündelte Figur fehlt: ${bundled.file}`)
+  return dataUrlToBlob(url, bundled.mime || 'image/gif')
 }
 
 function seededFlags(): { hasSeeded(): boolean; markSeeded(): void } {

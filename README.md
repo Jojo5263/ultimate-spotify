@@ -463,7 +463,12 @@ Weitere Eigenschaften:
   „Ruhige Bewegung“ (wie `prefers-reduced-motion`, Standard: System) —
   plus Ein-Klick-„Empfohlenes Beat-Preset“ zum Wiederherstellen bewährter Werte. Illuminati (Synthwave-Szene: die grüne Meme-Pyramide als Hauptobjekt vor gestreifter Sonne, Neon-Gitterboden und Sternenhimmel) und MLG (das Trickshot-Video selbst als stummer Loop im Vollbild, mit Beat-Punch, Spiegel-Segmenten und Drop-Zoom; das Video ist Fremdmaterial — vor öffentlicher Weiterverbreitung die Rechte prüfen) laufen als eigene Einzelscreens und sind auch Teil der Auto-Rotation; im Auto-Modus lässt sich per F1 → „Auto-Szenen“ jede Szene einzeln ein- und ausschalten (mindestens eine bleibt aktiv). Dazu kommen 13 weitere Szenen: Moiré-Interferenz, Droste-Cover-Zoom, Gravitationslinse, Liquid-Chrome-Metaballs, Rorschach-Tinte, Gray-Scott-Reaktion-Diffusion, XY-Oszilloskop (Mono-Phasen-Lissajous), Rutt-Etra-Liniengebirge, Halftone-Pop-Art, Slit-Scan-Zeitverzerrung, Cover-Kachel-Welle, FFT-Terrain-Überflug und Typo-Echo (Riesenwort aus der aktuellen Zeile). Alle lesen nur den zentralen FrameAudioState, laufen lazy nur bei Aktivierung (max. 2 Szenen im Crossfade) und geben beim Verlassen sämtliche GPU-Ressourcen frei; schwere Simulationen laufen mit reduzierter interner Auflösung. Optional lassen sich in den Einstellungen ein Typo-Echo-Overlay (mit Deckkraft) und ein Halftone-Post-Pass (mit Stärke, nur für interne Visuals/Cover) über andere Szenen legen. Die Auto-Regie sorgt für Kontrast zwischen den Stil-Kategorien und respektiert die getaggelten Szenen.
 - **Qualität:** Render-Auflösung `auto` senkt bei niedrigen FPS
-  automatisch ab; der Bildschirm bleibt per `powerSaveBlocker` wach.
+  automatisch ab; zusätzlich begrenzt **Ziel-Bildrate**
+  (`visualTargetFps`, F1 → Karaoke-Visuals: Anzeige-Takt / 60 / 30) die
+  gerenderte FPS – auf Hochrate-Displays (120 Hz) halbiert 60 FPS die
+  GPU-Last, 30 FPS nochmals. Capture, FFT und Display-Sperre laufen nur,
+  solange das Fenster sichtbar ist (minimiertes Fenster gibt die CPU
+  zurück und lässt den Laptop einschlafen).
 
 ## Audio-Hub
 

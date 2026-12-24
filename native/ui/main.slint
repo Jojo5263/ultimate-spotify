@@ -1,0 +1,1962 @@
+// Ultimate Spotify (native) – Slint-Oberfläche im Spotify-Desktop-Look,
+// nachgebaut nach der Electron-Fassung (Farben/Layout aus styles.css):
+// schwarze Shell mit 8px-Padding, Panels #121212 mit Radius 8,
+// Sidebar 320px, Queue-Panel, Player-Bar 92px auf Schwarz.
+
+import { CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
+
+/// Spotify-Pill-Button (grün = primär, dunkel-transparent = sekundär).
+component SpotifyButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    callback clicked();
+    height: 36px;
+    border-radius: 18px;
+    background: root.primary ? (ta.has-hover ? #1ef372 : #1ed760) : (ta.has-hover ? #ffffff2e : #ffffff1a);
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: root.primary ? #000000 : #ffffff;
+            font-size: 14px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// Kleines Tastatur-Kürzel wie <kbd> in der Electron-Fassung.
+component KbdPill inherits Rectangle {
+    in property <string> text;
+    width: 30px;
+    height: 22px;
+    border-radius: 4px;
+    background: #282828;
+    border-width: 1px;
+    border-color: #3e3e3e;
+    Text {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        text: root.text;
+        color: #b3b3b3;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export struct QueueRow {
+    title: string,
+    artist: string,
+    source: string,
+    duration-label: string,
+}
+
+export struct LyricRow {
+    text: string,
+    active: bool,
+}
+
+export struct HubRow {
+    name: string,
+    label: string,
+    detail: string,
+    status-word: string,
+    enabled: bool,
+    latency-ms: int,
+    running: bool,
+}
+
+export struct SonosRow {
+    uuid: string,
+    name: string,
+    detail: string,
+    enabled: bool,
+    volume: int,
+}
+
+export component MainWindow inherits Window {
+    title: "Ultimate Spotify";
+    background: #000000;
+    // Keine feste Fenstergröße in der Deklaration: width/height hier
+    // würde die von Rust gesetzte Größe (Fullscreen/1600×900) wieder
+    // auf 1920×1080 zurücksetzen. Der Inhalt bindet unten an
+    // root.width/root.height und passt sich jeder Fenstergöße an
+    // (auch einem per i3 geteilten Fenster mit halber Breite).
+
+    // Responsive Hauptmaße (Electron: Sidebar 320, Queue clamp(360,25vw,470)).
+    property <length> cover-size: max(250px, min(500px, min(root.height * 0.46, root.width * 0.31)));
+    property <length> sidebar-w: max(280px, min(320px, root.width * 0.17));
+    property <length> queue-w: max(340px, min(470px, root.width * 0.25));
+    property <length> karaoke-line-width: min(1100px, root.width - 160px);
+
+    in property <string> status-label;
+    in property <string> device-label;
+    in property <bool> has-track;
+    in property <string> track-title;
+    in property <string> track-artists;
+    in property <string> track-album;
+    in property <image> cover;
+    in property <bool> playing;
+    in property <float> position-frac;
+    in property <string> position-label;
+    in property <string> duration-label;
+    in property <string> clock-label;
+    in property <float> volume-frac: 0.7;
+    in property <[QueueRow]> queue-previous;
+    in property <[QueueRow]> queue-upcoming;
+    in property <[float]> levels;
+    in-out property <bool> show-settings;
+    in property <string> soloist-url;
+    in property <string> jam-url;
+    in property <int> target-fps;
+    in property <bool> visualizer-enabled;
+    in property <image> visual-image;
+    in property <image> jam-qr;
+    in-out property <string> visual-mode;
+
+    // Karaoke
+    in-out property <bool> karaoke-open;
+    in property <image> karaoke-bg;
+    in property <string> lyric-status;
+    in property <string> lyric-source;
+    in property <string> lyric-prev;
+    in property <string> lyric-current;
+    in property <string> lyric-next;
+    in property <float> lyric-fill;
+    in property <bool> lyric-pause;
+    in property <[LyricRow]> lyric-lines;
+    in property <string> lyric-index-label;
+    in property <string> lyric-offset-label;
+
+    callback save-settings(string, string, int, bool);
+    callback skip-next();
+    callback prev-track();
+    callback toggle-play();
+    callback set-target-fps(int);
+    callback retry-lyrics();
+    callback lyric-offset-delta(int); // 0 = Versatz zurücksetzen
+    callback set-visual-mode(string);
+
+    // Audio-Hub & Sonos
+    in-out property <bool> show-hub;
+    in property <bool> hub-running;
+    in property <bool> hub-supported;
+    in property <bool> hub-default-is-master;
+    in property <string> hub-status-label;
+    in property <[HubRow]> hub-outputs;
+    in property <[SonosRow]> sonos-devices;
+    in property <string> sonos-status-label;
+    in property <bool> sonos-stream-running;
+
+    callback hub-start();
+    callback hub-stop();
+    callback hub-toggle-sink(string, bool);
+    callback hub-set-delay(string, int);
+    callback hub-use-default(bool);
+    callback sonos-discover();
+    callback sonos-add(string);
+    callback sonos-toggle(string, bool);
+    callback sonos-volume(string, int);
+    callback sonos-play(string);
+    callback sonos-pause(string);
+    callback sonos-group();
+    callback sonos-stream-toggle(bool);
+
+    fs := FocusScope {
+        // Fest an die tatsächliche Fenstergröße binden (nicht an
+        // 1920×1080): Stimmen Fenster- und Inhaltsgröße nicht
+        // überein, wird der Inhalt abgeschnitten oder sitzt die
+        // Player-Bar nicht am unteren Fensterrand.
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if (event.text == "k" || event.text == "K") {
+                root.karaoke-open = !root.karaoke-open;
+                return EventResult.accept;
+            }
+            if ((event.text == "h" || event.text == "H") && !root.show-settings) {
+                root.show-hub = !root.show-hub;
+                return EventResult.accept;
+            }
+            if (event.text == "," || event.text == "<") {
+                root.lyric-offset-delta(event.text == "<" ? -250 : -50);
+                return EventResult.accept;
+            }
+            if (event.text == "." || event.text == ">") {
+                root.lyric-offset-delta(event.text == ">" ? 250 : 50);
+                return EventResult.accept;
+            }
+            if (event.text == "0") {
+                root.lyric-offset-delta(0);
+                return EventResult.accept;
+            }
+            if (event.text == Key.F1) {
+                root.show-settings = !root.show-settings;
+                return EventResult.accept;
+            }
+            if (event.text == Key.Escape) {
+                root.show-settings = false;
+                root.karaoke-open = false;
+                root.show-hub = false;
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        main-layout := VerticalLayout {
+            x: 0px; y: 0px;
+            width: parent.width; height: parent.height;
+            // Restplatz explizit an die Hauptzeile verteilen (sonst
+            // bleiben Kinder auf Vorzugshöhe und der Leerraum landet
+            // unten – die Bar/Panel endeten dann bei ~690px).
+            alignment: stretch;
+            padding: 8px;
+            spacing: 8px;
+
+            // ── Hauptbereich: Sidebar | Main | Queue ─────────────────────
+            HorizontalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                // Ohne diese explizite Obergrenze kappt Slint die
+                // Hauptzeile auf die Summe der festen Kindhöhen
+                // (Cover ~500px + Topbar ≈ 580px) – der übrige Platz
+                // landete dann als ~390px leerer Streifen bei/unter
+                // der Player-Bar statt in Sidebar/Main/Queue.
+                max-height: root.height;
+
+                // ── Seitenleiste ─────────────────────────────────────────
+                Rectangle {
+                    width: root.sidebar-w;
+                    vertical-stretch: 1;
+                    max-height: root.height;
+                    background: #121212;
+                    border-radius: 8px;
+                    clip: true;
+                    VerticalLayout {
+                        max-height: root.height;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 20px;
+                        padding-bottom: 8px;
+                        spacing: 2px;
+
+                        // Logo
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-bottom: 18px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 34px; height: 34px;
+                                border-radius: 17px;
+                                background: #1ed760;
+                                Rectangle { x: 8px; y: 10px; width: 19px; height: 3px; border-radius: 2px; background: #000000; }
+                                Rectangle { x: 9px; y: 16px; width: 17px; height: 3px; border-radius: 2px; background: #000000; }
+                                Rectangle { x: 10px; y: 22px; width: 14px; height: 3px; border-radius: 2px; background: #000000; }
+                            }
+                            Text {
+                                text: "Spotify";
+                                color: #ffffff;
+                                font-size: 24px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Navigation
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                spacing: 16px;
+                                Text { text: "⌂"; color: #ffffff; font-size: 20px; font-weight: 700; vertical-alignment: center; width: 24px; horizontal-alignment: center; }
+                                Text { text: "Start"; color: #ffffff; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                            }
+                        }
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                spacing: 16px;
+                                Text { text: "◎"; color: #b3b3b3; font-size: 20px; font-weight: 700; vertical-alignment: center; width: 24px; horizontal-alignment: center; }
+                                Text { text: "Suchen"; color: #b3b3b3; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                            }
+                        }
+
+                        // Bibliothek-Kopf
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 14px;
+                            padding-bottom: 8px;
+                            spacing: 14px;
+                            Text { text: "▤"; color: #b3b3b3; font-size: 18px; font-weight: 700; vertical-alignment: center; }
+                            Text { text: "Deine Bibliothek"; color: #b3b3b3; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            Text { text: "+"; color: #b3b3b3; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+                        }
+
+                        // Gerät (erste Bibliotheks-Karte, hover-Hintergrund)
+                        Rectangle {
+                            height: 64px;
+                            border-radius: 6px;
+                            background: #1f1f1f;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 48px; height: 48px;
+                                    border-radius: 4px;
+                                    background: @linear-gradient(135deg, #1ed760 0%, #169c46 100%);
+                                    Text {
+                                        x: 0px; y: 0px;
+                                        width: parent.width; height: parent.height;
+                                        text: "♫";
+                                        color: #000000;
+                                        font-size: 24px;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: root.device-label; color: #ffffff; font-size: 15px; font-weight: 600; overflow: elide; }
+                                    Text { text: "Spotify Connect · Gerät"; color: #b3b3b3; font-size: 13px; overflow: elide; }
+                                }
+                            }
+                        }
+
+                        // Warteschlange (gepinnte Karte)
+                        Rectangle {
+                            height: 64px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 48px; height: 48px;
+                                    border-radius: 4px;
+                                    background: #282828;
+                                    Text {
+                                        x: 0px; y: 0px;
+                                        width: parent.width; height: parent.height;
+                                        text: "☰";
+                                        color: #b3b3b3;
+                                        font-size: 20px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "Warteschlange"; color: #ffffff; font-size: 15px; font-weight: 600; overflow: elide; }
+                                    Text { text: "\{root.queue-upcoming.length} Songs als Nächstes"; color: #b3b3b3; font-size: 13px; overflow: elide; }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Zuletzt gespielt";
+                            color: #b3b3b3;
+                            font-size: 13px;
+                            font-weight: 700;
+                            padding-left: 8px;
+                            padding-top: 14px;
+                            padding-bottom: 6px;
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            max-height: root.height;
+                            VerticalLayout {
+                                spacing: 2px;
+                                alignment: start;
+                                for row in root.queue-previous: Rectangle {
+                                    height: 56px;
+                                    border-radius: 6px;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 12px;
+                                        Rectangle {
+                                            width: 40px; height: 40px;
+                                            border-radius: 4px;
+                                            background: #282828;
+                                            Text {
+                                                x: 0px; y: 0px;
+                                                width: parent.width; height: parent.height;
+                                                text: "♪";
+                                                color: #b3b3b3;
+                                                font-size: 18px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Text { text: row.title; color: #ffffff; font-size: 15px; font-weight: 600; overflow: elide; }
+                                            Text { text: row.artist; color: #b3b3b3; font-size: 13px; overflow: elide; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Jam-Karte unten
+                        Rectangle {
+                            height: 96px;
+                            border-radius: 8px;
+                            background: #1f1f1f;
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 72px; height: 72px;
+                                    border-radius: 6px;
+                                    background: #ffffff;
+                                    if root.jam-url != "": Image {
+                                        x: 3px; y: 3px;
+                                        width: 66px; height: 66px;
+                                        source: root.jam-qr;
+                                    }
+                                    if root.jam-url == "": Text {
+                                        x: 0px; y: 0px;
+                                        width: parent.width; height: parent.height;
+                                        text: "♫";
+                                        color: #535353;
+                                        font-size: 30px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    Text { text: "Spotify Jam"; color: #ffffff; font-size: 15px; font-weight: 700; }
+                                    Text {
+                                        text: root.jam-url != "" ? "Scanne den Code und füge Songs hinzu." : "Jam-Link in den Einstellungen (F1) hinterlegen.";
+                                        color: #b3b3b3;
+                                        font-size: 12px;
+                                        wrap: TextWrap.word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Einstellungs-Zeile
+                        Rectangle {
+                            height: 40px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                spacing: 16px;
+                                Text { text: "⚙"; color: #b3b3b3; font-size: 17px; vertical-alignment: center; width: 24px; horizontal-alignment: center; }
+                                Text { text: "Einstellungen"; color: #b3b3b3; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                                Rectangle { }
+                                KbdPill { text: "F1"; }
+                            }
+                            TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.show-settings = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── Hauptbereich (Now Playing / Idle) ──────────────────────
+                Rectangle {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    max-height: root.height;
+                    border-radius: 8px;
+                    clip: true;
+                    background: #121212;
+                    // Gradient wie .sp-now-bg: p1-Mix oben nach Panel unten.
+                    Rectangle {
+                        x: 0px; y: 0px;
+                        width: parent.width; height: parent.height;
+                        background: @linear-gradient(180deg, #1ed76059 0%, #121212 62%);
+                    }
+                    Image {
+                        x: 0px; y: 0px;
+                        width: parent.width; height: parent.height;
+                        source: root.karaoke-bg;
+                    }
+                    Rectangle {
+                        x: 0px; y: 0px;
+                        width: parent.width; height: parent.height;
+                        background: @linear-gradient(180deg, #00000026 0%, #121212d9 85%);
+                    }
+
+                    VerticalLayout {
+                        max-height: root.height;
+                        // Topbar
+                        HorizontalLayout {
+                            padding-left: 32px;
+                            padding-right: 28px;
+                            padding-top: 18px;
+                            padding-bottom: 8px;
+                            spacing: 16px;
+                            Rectangle {
+                                height: 34px;
+                                horizontal-stretch: 0;
+                                border-radius: 17px;
+                                background: #0000008c;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 8px;
+                                    Rectangle {
+                                        width: 8px; height: 8px;
+                                        border-radius: 4px;
+                                        background: #1ed760;
+                                    }
+                                    Text {
+                                        text: root.device-label;
+                                        color: #ffffff;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                            Rectangle { }
+                            Text {
+                                text: "F1 · Einstellungen";
+                                color: #b3b3b3;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.clock-label;
+                                color: #ffffff;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 34px; height: 34px;
+                                border-radius: 17px;
+                                background: #535353;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: "P";
+                                    color: #ffffff;
+                                    font-size: 14px;
+                                    font-weight: 800;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Hero (Now Playing)
+                        if root.has-track: HorizontalLayout {
+                            max-height: root.height;
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-bottom: 26px;
+                            spacing: 40px;
+                            vertical-stretch: 1;
+                            Rectangle {
+                                width: root.cover-size;
+                                height: root.cover-size;
+                                border-radius: 8px;
+                                clip: true;
+                                background: #282828;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: "♫";
+                                    color: #ffffff2a;
+                                    font-size: 120px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                Image {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    source: root.cover;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 0px;
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 8px;
+                                    Rectangle {
+                                        width: 16px; height: 16px;
+                                        Rectangle { x: 0px; y: 6px; width: 3px; height: 10px; border-radius: 1px; background: #1ed760; }
+                                        Rectangle { x: 4px; y: 0px; width: 3px; height: 16px; border-radius: 1px; background: #1ed760; }
+                                        Rectangle { x: 8px; y: 3px; width: 3px; height: 13px; border-radius: 1px; background: #1ed760; }
+                                        Rectangle { x: 12px; y: 8px; width: 3px; height: 8px; border-radius: 1px; background: #1ed760; }
+                                    }
+                                    Text {
+                                        text: root.playing ? "Spotify Jam" : root.status-label;
+                                        color: #ffffff;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    if root.track-album != "": Text {
+                                        text: "· " + root.track-album;
+                                        color: #b3b3b3;
+                                        font-size: 16px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                Text {
+                                    text: root.track-title;
+                                    color: #ffffff;
+                                    font-size: min(92px, max(37px, root.width * 0.044));
+                                    font-weight: 900;
+                                    wrap: TextWrap.word-wrap;
+                                    padding-top: 12px;
+                                    padding-bottom: 6px;
+                                }
+                                Text {
+                                    text: root.track-artists;
+                                    color: #b3b3b3;
+                                    font-size: min(38px, max(18px, root.width * 0.019));
+                                    font-weight: 600;
+                                    wrap: TextWrap.word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    padding-top: 14px;
+                                    spacing: 8px;
+                                    Text { text: root.track-album; color: #b3b3b3; font-size: 16px; font-weight: 500; overflow: elide; }
+                                    Text { text: "·"; color: #727272; font-size: 16px; }
+                                    Text { text: root.duration-label; color: #b3b3b3; font-size: 16px; font-weight: 500; }
+                                }
+                                HorizontalLayout {
+                                    padding-top: 26px;
+                                    spacing: 10px;
+                                    SpotifyButton {
+                                        text: root.karaoke-open ? "Karaoke aus" : "Karaoke";
+                                        primary: root.karaoke-open;
+                                        clicked => { root.karaoke-open = !root.karaoke-open; }
+                                    }
+                                    SpotifyButton {
+                                        text: "Audio-Hub";
+                                        clicked => { root.show-hub = true; }
+                                    }
+                                    SpotifyButton {
+                                        text: "Einstellungen";
+                                        clicked => { root.show-settings = true; }
+                                    }
+                                }
+                                if root.lyric-current != "": Text {
+                                    text: root.lyric-current;
+                                    color: #ffffff;
+                                    font-size: 24px;
+                                    font-weight: 600;
+                                    padding-top: 20px;
+                                    wrap: TextWrap.word-wrap;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        // Idle / Jam (kein Track)
+                        if !root.has-track: VerticalLayout {
+                            max-height: root.height;
+                            padding-left: 32px;
+                            padding-right: 32px;
+                            padding-top: 10px;
+                            spacing: 18px;
+                            vertical-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 32px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 14px;
+                                    alignment: start;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            width: 8px; height: 8px;
+                                            border-radius: 4px;
+                                            background: #1ed760;
+                                        }
+                                        Text {
+                                            text: "Spotify Jam";
+                                            color: #1ed760;
+                                            font-size: 15px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Mach mit\nbeim Jam.";
+                                        color: #ffffff;
+                                        font-size: min(76px, max(36px, root.width * 0.04));
+                                        font-weight: 800;
+                                        wrap: TextWrap.word-wrap;
+                                    }
+                                    Text {
+                                        text: "Scanne den QR-Code mit deinem Handy und füge deine Lieblingssongs zur Warteschlange hinzu.";
+                                        color: #b3b3b3;
+                                        font-size: 17px;
+                                        wrap: TextWrap.word-wrap;
+                                        width: min(520px, root.width * 0.3);
+                                    }
+                                    HorizontalLayout {
+                                        padding-top: 6px;
+                                        spacing: 12px;
+                                        Rectangle {
+                                            height: 34px;
+                                            horizontal-stretch: 0;
+                                            border-radius: 17px;
+                                            background: #ffffff1a;
+                                            HorizontalLayout {
+                                                padding-left: 14px;
+                                                padding-right: 14px;
+                                                spacing: 8px;
+                                                Text { text: "▤"; color: #ffffff; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                                Text { text: root.device-label; color: #ffffff; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            KbdPill { text: "F1"; }
+                                            Text {
+                                                text: "Einstellungen";
+                                                color: #b3b3b3;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                                // QR-Karte
+                                Rectangle {
+                                    width: 360px;
+                                    border-radius: 12px;
+                                    background: #181818;
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 12px;
+                                        Rectangle {
+                                            width: 328px; height: 328px;
+                                            border-radius: 8px;
+                                            background: #ffffff;
+                                            if root.jam-url != "": Image {
+                                                x: 8px; y: 8px;
+                                                width: 312px; height: 312px;
+                                                source: root.jam-qr;
+                                            }
+                                            if root.jam-url == "": Text {
+                                                x: 0px; y: 0px;
+                                                width: parent.width; height: parent.height;
+                                                text: "Jam-Link\nin F1 hinterlegen";
+                                                color: #535353;
+                                                font-size: 20px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                wrap: TextWrap.word-wrap;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Scannen & mitspielen";
+                                            color: #b3b3b3;
+                                            font-size: 13px;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 16px;
+                                Text { text: "Als Nächstes"; color: #ffffff; font-size: 20px; font-weight: 800; }
+                                Rectangle { }
+                                Text { text: "Warteschlange"; color: #b3b3b3; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                max-height: root.height;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: start;
+                                    for row[index] in root.queue-upcoming: Rectangle {
+                                        height: 64px;
+                                        border-radius: 6px;
+                                        background: index == 0 ? #1f1f1f : #00000000;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 16px;
+                                            Text {
+                                                text: "\{index + 1}";
+                                                color: #b3b3b3;
+                                                font-size: 14px;
+                                                width: 24px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle {
+                                                width: 48px; height: 48px;
+                                                border-radius: 4px;
+                                                background: #282828;
+                                                Text {
+                                                    x: 0px; y: 0px;
+                                                    width: parent.width; height: parent.height;
+                                                    text: "♪";
+                                                    color: #b3b3b3;
+                                                    font-size: 22px;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    Text { text: row.title; color: #ffffff; font-size: 16px; font-weight: 600; overflow: elide; }
+                                                    if row.source == "queue": Rectangle {
+                                                        width: 44px; height: 18px;
+                                                        border-radius: 3px;
+                                                        border-width: 1px;
+                                                        border-color: #1ed76073;
+                                                        Text {
+                                                            x: 0px; y: 0px;
+                                                            width: parent.width; height: parent.height;
+                                                            text: "JAM";
+                                                            color: #1ed760;
+                                                            font-size: 10px;
+                                                            font-weight: 800;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                                Text { text: row.artist; color: #b3b3b3; font-size: 13px; overflow: elide; }
+                                            }
+                                            Rectangle { }
+                                            Text {
+                                                text: row.duration-label;
+                                                color: #b3b3b3;
+                                                font-size: 13px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    if root.queue-upcoming.length == 0: Text {
+                                        text: "Noch keine Songs in der Warteschlange.";
+                                        color: #b3b3b3;
+                                        font-size: 15px;
+                                        padding-top: 12px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Visualizer-Balken am unteren Rand (wie .sp-visualizer)
+                    Rectangle {
+                        x: 0px;
+                        y: parent.height - 150px;
+                        width: parent.width;
+                        height: 150px;
+                        clip: true;
+                        for level[index] in root.levels: Rectangle {
+                            x: index * (parent.width / 24) + 3px;
+                            y: 150px - level * 140px;
+                            width: parent.width / 24 - 6px;
+                            height: level * 140px;
+                            background: #1ed76040;
+                        }
+                    }
+                }
+
+                // ── Warteschlange ──────────────────────────────────────────
+                if root.has-track: Rectangle {
+                    width: root.queue-w;
+                    vertical-stretch: 1;
+                    max-height: root.height;
+                    background: #121212;
+                    border-radius: 8px;
+                    clip: true;
+                    VerticalLayout {
+                        max-height: root.height;
+                        padding-top: 12px;
+                        spacing: 0px;
+                        Text {
+                            text: "Warteschlange";
+                            color: #ffffff;
+                            font-size: 21px;
+                            font-weight: 800;
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            padding-top: 10px;
+                            padding-bottom: 14px;
+                        }
+                        HorizontalLayout {
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            padding-bottom: 10px;
+                            spacing: 12px;
+                            Text { text: "Als Nächstes"; color: #ffffff; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            Text { text: "\{root.queue-upcoming.length}"; color: #b3b3b3; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            max-height: root.height;
+                            VerticalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 2px;
+                                alignment: start;
+                                for row[index] in root.queue-upcoming: Rectangle {
+                                    height: 64px;
+                                    border-radius: 6px;
+                                    background: index == 0 ? #1f1f1f : #00000000;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 12px;
+                                        Rectangle {
+                                            width: 48px; height: 48px;
+                                            border-radius: 4px;
+                                            background: #282828;
+                                            Text {
+                                                x: 0px; y: 0px;
+                                                width: parent.width; height: parent.height;
+                                                text: "♪";
+                                                color: #b3b3b3;
+                                                font-size: 22px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Text { text: row.title; color: #ffffff; font-size: 15px; font-weight: 600; overflow: elide; }
+                                                if row.source == "queue": Rectangle {
+                                                    width: 44px; height: 18px;
+                                                    border-radius: 3px;
+                                                    border-width: 1px;
+                                                    border-color: #1ed76073;
+                                                    Text {
+                                                        x: 0px; y: 0px;
+                                                        width: parent.width; height: parent.height;
+                                                        text: "JAM";
+                                                        color: #1ed760;
+                                                        font-size: 10px;
+                                                        font-weight: 800;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                            Text { text: row.artist; color: #b3b3b3; font-size: 13px; overflow: elide; }
+                                        }
+                                        Rectangle { }
+                                        Text {
+                                            text: row.duration-label;
+                                            color: #b3b3b3;
+                                            font-size: 13px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Songs hinzufügen über Spotify Jam";
+                            color: #727272;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            padding-top: 12px;
+                            padding-bottom: 16px;
+                        }
+                    }
+                }
+            }
+
+            // ── Player-Bar (92px, auf Schwarz wie bei Spotify) ────────────
+            Rectangle {
+                // Feste 92px: vertical-stretch: 0 + height, damit die
+                // Bar nie wächst (Leerraum gehört der Hauptzeile
+                // darüber, nicht der Bar).
+                vertical-stretch: 0;
+                height: 92px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 16px;
+
+                    // Links: Cover + Meta + Herz
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 56px; height: 56px;
+                            border-radius: 4px;
+                            clip: true;
+                            background: #282828;
+                            Text {
+                                x: 0px; y: 0px;
+                                width: parent.width; height: parent.height;
+                                text: "♪";
+                                color: #727272;
+                                font-size: 26px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            Image {
+                                x: 0px; y: 0px;
+                                width: parent.width; height: parent.height;
+                                source: root.cover;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: root.has-track ? root.track-title : "Nichts läuft";
+                                color: #ffffff;
+                                font-size: 15px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.has-track ? root.track-artists : "Starte einen Jam auf Party Screen";
+                                color: #b3b3b3;
+                                font-size: 13px;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            text: "♡";
+                            color: #b3b3b3;
+                            font-size: 18px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Mitte: Controls + Fortschritt
+                    VerticalLayout {
+                        width: 620px;
+                        alignment: center;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 22px;
+                            Text { text: "⇄"; color: #4d4d4d; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle {
+                                width: 28px; height: 28px;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: "⏮";
+                                    color: #b3b3b3;
+                                    font-size: 17px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.prev-track(); }
+                                }
+                            }
+                            Rectangle {
+                                width: 36px; height: 36px;
+                                border-radius: 18px;
+                                background: #ffffff;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: root.playing ? "❚❚" : "▶";
+                                    color: #000000;
+                                    font-size: 13px;
+                                    font-weight: 800;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.toggle-play(); }
+                                }
+                            }
+                            Rectangle {
+                                width: 28px; height: 28px;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: "⏭";
+                                    color: #b3b3b3;
+                                    font-size: 17px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.skip-next(); }
+                                }
+                            }
+                            Text { text: "⇄"; color: #b3b3b3; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: root.position-label;
+                                color: #a7a7a7;
+                                font-size: 11px;
+                                width: 40px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 16px;
+                                Rectangle {
+                                    x: 0px; y: 6px;
+                                    width: parent.width; height: 4px;
+                                    border-radius: 2px;
+                                    background: #4d4d4d;
+                                }
+                                Rectangle {
+                                    x: 0px; y: 6px;
+                                    width: parent.width * root.position-frac;
+                                    height: 4px;
+                                    border-radius: 2px;
+                                    background: #ffffff;
+                                }
+                                Rectangle {
+                                    x: parent.width * root.position-frac - 6px;
+                                    y: 2px;
+                                    width: 12px; height: 12px;
+                                    border-radius: 6px;
+                                    background: #ffffff;
+                                }
+                            }
+                            Text {
+                                text: root.duration-label;
+                                color: #a7a7a7;
+                                font-size: 11px;
+                                width: 40px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Rechts: Gerät + Lautstärke
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        spacing: 14px;
+                        Text {
+                            text: root.device-label;
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text { text: "♪"; color: #b3b3b3; font-size: 17px; vertical-alignment: center; }
+                        Rectangle {
+                            width: 96px; height: 16px;
+                            Rectangle {
+                                x: 0px; y: 6px;
+                                width: parent.width; height: 4px;
+                                border-radius: 2px;
+                                background: #4d4d4d;
+                            }
+                            Rectangle {
+                                x: 0px; y: 6px;
+                                width: parent.width * root.volume-frac;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: #ffffff;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Karaoke-Overlay (K) ───────────────────────────────────────────
+        if root.karaoke-open: Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width; height: parent.height;
+            background: #000000;
+            Image {
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                source: root.karaoke-bg;
+            }
+            Image {
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                source: root.visual-image;
+            }
+            Rectangle {
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                background: #000000b8;
+            }
+            VerticalLayout {
+                padding-left: 40px;
+                padding-right: 40px;
+                padding-top: 28px;
+                padding-bottom: 22px;
+                spacing: 14px;
+
+                // Kopf: Cover + KARAOKE-Label, rechts Pills + Schließen
+                HorizontalLayout {
+                    spacing: 14px;
+                    Rectangle {
+                        width: 56px; height: 56px;
+                        border-radius: 8px;
+                        clip: true;
+                        background: #282828;
+                        Image {
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            source: root.cover;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "♫"; color: #1ed760; font-size: 13px; font-weight: 800; vertical-alignment: center; }
+                            Text { text: "KARAOKE"; color: #1ed760; font-size: 12px; font-weight: 800; vertical-alignment: center; }
+                        }
+                        Text {
+                            text: root.track-title;
+                            color: #ffffff;
+                            font-size: 20px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.track-artists + (root.track-album != "" ? " · " + root.track-album : "");
+                            color: #b3b3b3;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle { }
+                    Rectangle {
+                        height: 34px;
+                        horizontal-stretch: 0;
+                        border-radius: 17px;
+                        background: #0000008c;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 8px; height: 8px;
+                                border-radius: 4px;
+                                background: #1ed760;
+                            }
+                            Text {
+                                text: root.lyric-status == "ready" ? "Läuft" : root.lyric-status;
+                                color: #ffffff;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 34px;
+                        horizontal-stretch: 0;
+                        border-radius: 17px;
+                        background: #0000008c;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            Text {
+                                text: root.visual-mode == "auto" ? "Auto" : root.visual-mode;
+                                color: #ffffff;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 34px; height: 34px;
+                        border-radius: 17px;
+                        background: #0000008c;
+                        Text {
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            text: "✕";
+                            color: #ffffff;
+                            font-size: 15px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.karaoke-open = false; }
+                        }
+                    }
+                }
+
+                // Zeilenliste (links ausgerichtet wie im Electron-Original)
+                if root.lyric-status == "ready": ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 0px;
+                        for row[idx] in root.lyric-lines: Rectangle {
+                            height: 62px;
+                            clip: true;
+                            base-txt := Text {
+                                x: 0px; y: 0px;
+                                height: 62px;
+                                text: row.text == "" ? "…" : row.text;
+                                color: #ffffff59;
+                                font-size: row.active ? 44px : 40px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if row.active: Rectangle {
+                                x: 0px; y: 0px;
+                                width: base-txt.width * root.lyric-fill;
+                                height: 62px;
+                                clip: true;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    height: 62px;
+                                    text: row.text == "" ? "…" : row.text;
+                                    color: #ffffff;
+                                    font-size: 44px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.lyric-status == "loading": Rectangle {
+                    vertical-stretch: 1;
+                    Text {
+                        x: 0px; y: 0px;
+                        width: parent.width; height: parent.height;
+                        text: "Songtext wird geladen …";
+                        color: #ffffff;
+                        font-size: 26px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.lyric-status == "instrumental": Rectangle {
+                    vertical-stretch: 1;
+                    Text {
+                        x: 0px; y: 0px;
+                        width: parent.width; height: parent.height;
+                        text: "♪ Instrumental ♪";
+                        color: #ffffff;
+                        font-size: 32px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.lyric-status == "notfound" || root.lyric-status == "error": Rectangle {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        Text {
+                            text: "Kein Songtext gefunden";
+                            color: #ffffff;
+                            font-size: 26px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            SpotifyButton {
+                                text: "Erneut suchen";
+                                primary: true;
+                                clicked => { root.retry-lyrics(); }
+                            }
+                        }
+                    }
+                }
+                if root.lyric-status == "": Rectangle {
+                    vertical-stretch: 1;
+                    Text {
+                        x: 0px; y: 0px;
+                        width: parent.width; height: parent.height;
+                        text: root.has-track ? "Songtext wird geladen …" : "Spiele einen Song, dann erscheint hier der Text.";
+                        color: #b3b3b3;
+                        font-size: 20px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Fußzeile: Zeile x/y · Offset · Fortschritt
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: center;
+                    Rectangle {
+                        width: 16px; height: 16px;
+                        Rectangle { x: 0px; y: 6px; width: 3px; height: 10px; border-radius: 1px; background: #1ed760; }
+                        Rectangle { x: 4px; y: 0px; width: 3px; height: 16px; border-radius: 1px; background: #1ed760; }
+                        Rectangle { x: 8px; y: 3px; width: 3px; height: 13px; border-radius: 1px; background: #1ed760; }
+                        Rectangle { x: 12px; y: 8px; width: 3px; height: 8px; border-radius: 1px; background: #1ed760; }
+                    }
+                    Text {
+                        text: root.lyric-index-label;
+                        color: #ffffff;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { }
+                    Text {
+                        text: "Offset " + root.lyric-offset-label;
+                        color: #ffffff;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { }
+                    Text {
+                        text: "K schließen · ,/. Versatz";
+                        color: #b3b3b3;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: root.position-label;
+                        color: #a7a7a7;
+                        font-size: 12px;
+                        width: 44px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 16px;
+                        Rectangle {
+                            x: 0px; y: 6px;
+                            width: parent.width; height: 4px;
+                            border-radius: 2px;
+                            background: #4d4d4d;
+                        }
+                        Rectangle {
+                            x: 0px; y: 6px;
+                            width: parent.width * root.position-frac;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: #ffffff;
+                        }
+                        Rectangle {
+                            x: parent.width * root.position-frac - 6px;
+                            y: 2px;
+                            width: 12px; height: 12px;
+                            border-radius: 6px;
+                            background: #1ed760;
+                        }
+                    }
+                    Text {
+                        text: root.duration-label;
+                        color: #a7a7a7;
+                        font-size: 12px;
+                        width: 44px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // ── Audio-Hub-Panel (H) ───────────────────────────────────────────
+        if root.show-hub: Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width; height: parent.height;
+            background: #000000cc;
+            Rectangle {
+                x: (parent.width - 920px) / 2;
+                y: (parent.height - 560px) / 2;
+                width: 920px;
+                height: 560px;
+                background: #181818;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #ffffff14;
+                ScrollView {
+                    VerticalLayout {
+                        padding: 28px;
+                        spacing: 14px;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                width: 34px; height: 34px;
+                                border-radius: 8px;
+                                background: #1ed76026;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: "⇄";
+                                    color: #1ed760;
+                                    font-size: 18px;
+                                    font-weight: 800;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Audio-Hub"; color: #ffffff; font-size: 24px; font-weight: 800; }
+                                Text { text: "Eine Quelle — synchron auf alle Ausgänge"; color: #b3b3b3; font-size: 14px; }
+                            }
+                            Rectangle { }
+                            Rectangle {
+                                width: 34px; height: 34px;
+                                border-radius: 17px;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: "✕";
+                                    color: #b3b3b3;
+                                    font-size: 15px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.show-hub = false; }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 14px;
+                            alignment: start;
+                            Rectangle {
+                                height: 34px;
+                                border-radius: 17px;
+                                background: #ffffff0d;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 8px;
+                                    Rectangle {
+                                        width: 8px; height: 8px;
+                                        border-radius: 4px;
+                                        background: root.hub-running ? #1ed760 : #727272;
+                                    }
+                                    Text {
+                                        text: root.hub-running ? "Läuft" : "Gestoppt";
+                                        color: #ffffff;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            SpotifyButton {
+                                text: "▶ Hub starten";
+                                primary: true;
+                                clicked => { root.hub-start(); }
+                            }
+                            SpotifyButton {
+                                text: "Hub stoppen";
+                                clicked => { root.hub-stop(); }
+                            }
+                            Rectangle {
+                                height: 36px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: center;
+                                    Text {
+                                        text: root.hub-default-is-master ? "✓ Standard: UltimateMaster" : "Als Standard-Ausgang nutzen";
+                                        color: #ffffff;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.hub-use-default(!root.hub-default-is-master); }
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.hub-status-label;
+                            color: #b3b3b3;
+                            font-size: 13px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        Text {
+                            text: "Der langsamste Ausgang (meist Bluetooth) gibt das Tempo vor — alle anderen werden automatisch um die Differenz verzögert. Stelle die Latenz pro Gerät ein (Bluetooth typisch 150–300 ms).";
+                            color: #b3b3b3;
+                            font-size: 13px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        if root.hub-outputs.length == 0: Text {
+                            text: "Keine Ausgänge gefunden (PipeWire/pactl nötig).";
+                            color: #b3b3b3;
+                            font-size: 14px;
+                        }
+                        for row in root.hub-outputs: Rectangle {
+                            height: 64px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #ffffff1f;
+                            background: #ffffff05;
+                            HorizontalLayout {
+                                padding: 16px;
+                                spacing: 14px;
+                                // Umschalter
+                                Rectangle {
+                                    width: 46px; height: 26px;
+                                    border-radius: 13px;
+                                    background: row.enabled ? #1ed760 : #535353;
+                                    Rectangle {
+                                        x: row.enabled ? 23px : 3px;
+                                        y: 3px;
+                                        width: 20px; height: 20px;
+                                        border-radius: 10px;
+                                        background: #ffffff;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => { root.hub-toggle-sink(row.name, !row.enabled); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: row.label; color: #ffffff; font-size: 16px; font-weight: 700; overflow: elide; }
+                                    Text { text: row.detail; color: #b3b3b3; font-size: 12px; overflow: elide; }
+                                }
+                                Rectangle { }
+                                Text { text: "Latenz"; color: #b3b3b3; font-size: 13px; vertical-alignment: center; }
+                                Rectangle {
+                                    width: 64px; height: 34px;
+                                    border-radius: 6px;
+                                    background: #ffffff0d;
+                                    border-width: 1px;
+                                    border-color: #ffffff33;
+                                    Text {
+                                        x: 0px; y: 0px;
+                                        width: parent.width; height: parent.height;
+                                        text: "\{row.latency-ms}";
+                                        color: #ffffff;
+                                        font-size: 15px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text { text: "ms"; color: #b3b3b3; font-size: 13px; vertical-alignment: center; }
+                                SpotifyButton {
+                                    text: "−";
+                                    clicked => { root.hub-set-delay(row.name, row.latency-ms - 10); }
+                                }
+                                SpotifyButton {
+                                    text: "+";
+                                    clicked => { root.hub-set-delay(row.name, row.latency-ms + 10); }
+                                }
+                                Text {
+                                    text: row.status-word;
+                                    color: #b3b3b3;
+                                    font-size: 13px;
+                                    width: 46px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-top: 10px;
+                            spacing: 12px;
+                            Text { text: "Sonos-Lautsprecher (gruppiert)"; color: #ffffff; font-size: 17px; font-weight: 800; vertical-alignment: center; }
+                            Rectangle { }
+                            Rectangle {
+                                height: 36px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Text { text: "Geräte suchen"; color: #ffffff; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.sonos-discover(); }
+                                }
+                            }
+                            Rectangle {
+                                height: 36px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Text { text: "Gruppe linken"; color: #b3b3b3; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.sonos-group(); }
+                                }
+                            }
+                            SpotifyButton {
+                                text: root.sonos-stream-running ? "■ Stream stoppen" : "▶ Stream starten";
+                                primary: true;
+                                clicked => { root.sonos-stream-toggle(!root.sonos-stream-running); }
+                            }
+                        }
+                        Text {
+                            text: root.sonos-status-label;
+                            color: #b3b3b3;
+                            font-size: 13px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        if root.sonos-devices.length > 0: VerticalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for row in root.sonos-devices: Rectangle {
+                                height: 60px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: #ffffff1f;
+                                background: #ffffff05;
+                                HorizontalLayout {
+                                    padding: 14px;
+                                    spacing: 12px;
+                                    Rectangle {
+                                        width: 46px; height: 26px;
+                                        border-radius: 13px;
+                                        background: row.enabled ? #1ed760 : #535353;
+                                        Rectangle {
+                                            x: row.enabled ? 23px : 3px;
+                                            y: 3px;
+                                            width: 20px; height: 20px;
+                                            border-radius: 10px;
+                                            background: #ffffff;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: MouseCursor.pointer;
+                                            clicked => { root.sonos-toggle(row.uuid, !row.enabled); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text { text: row.name; color: #ffffff; font-size: 15px; font-weight: 700; overflow: elide; }
+                                        Text { text: row.detail; color: #b3b3b3; font-size: 12px; overflow: elide; }
+                                    }
+                                    Rectangle { }
+                                    SpotifyButton {
+                                        text: "−5";
+                                        clicked => { root.sonos-volume(row.uuid, row.volume - 5); }
+                                    }
+                                    SpotifyButton {
+                                        text: "+5";
+                                        clicked => { root.sonos-volume(row.uuid, row.volume + 5); }
+                                    }
+                                    SpotifyButton {
+                                        text: "▶";
+                                        clicked => { root.sonos-play(row.uuid); }
+                                    }
+                                    SpotifyButton {
+                                        text: "❚❚";
+                                        clicked => { root.sonos-pause(row.uuid); }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            sonos-ip := LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "IP-Adresse eines Sonos-Geräts, z. B. 192.168.1.50";
+                            }
+                            Rectangle {
+                                height: 36px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Text { text: "Hinzufügen"; color: #ffffff; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.sonos-add(sonos-ip.text); }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            KbdPill { text: "H"; }
+                            Text { text: "Audio-Hub"; color: #b3b3b3; font-size: 13px; vertical-alignment: center; }
+                            KbdPill { text: "Esc"; width: 36px; }
+                            Text { text: "Schließen"; color: #b3b3b3; font-size: 13px; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Einstellungs-Overlay (F1) ────────────────────────────────────
+        if root.show-settings: Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width; height: parent.height;
+            background: #000000cc;
+            Rectangle {
+                x: (parent.width - 740px) / 2;
+                y: (parent.height - 640px) / 2;
+                width: 740px;
+                height: 640px;
+                background: #282828;
+                border-radius: 8px;
+                ScrollView {
+                    VerticalLayout {
+                        padding: 36px;
+                        spacing: 14px;
+                        alignment: start;
+                        HorizontalLayout {
+                            padding-bottom: 10px;
+                            Text { text: "Einstellungen"; color: #ffffff; font-size: 28px; font-weight: 800; vertical-alignment: center; }
+                            Rectangle { }
+                            Rectangle {
+                                width: 36px; height: 36px;
+                                border-radius: 18px;
+                                Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    text: "✕";
+                                    color: #b3b3b3;
+                                    font-size: 16px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.show-settings = false; }
+                                }
+                            }
+                        }
+                        Text { text: "Spotify-Jam-Link"; color: #ffffff; font-size: 13px; font-weight: 700; }
+                        jam-edit := LineEdit {
+                            text: root.jam-url;
+                            placeholder-text: "https://spotify.link/…";
+                        }
+                        Text {
+                            text: "Wird auf dem Startbildschirm als QR-Code angezeigt. Gäste scannen ihn und landen direkt im Jam.";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        Text { text: "Soloist WebSocket"; color: #ffffff; font-size: 13px; font-weight: 700; }
+                        soloist-edit := LineEdit {
+                            text: root.soloist-url;
+                            placeholder-text: "ws://127.0.0.1:9090";
+                        }
+                        viz-check := CheckBox {
+                            text: "Visualizer-Balken aktiv";
+                            checked: root.visualizer-enabled;
+                        }
+                        Text { text: "Karaoke-Visuals"; color: #ffffff; font-size: 15px; font-weight: 800; padding-top: 8px; }
+                        Text { text: "Ziel-Bildrate der Visuals"; color: #b3b3b3; font-size: 13px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.target-fps == 0 ? "● Anzeige-Takt" : "Anzeige-Takt";
+                                clicked => { root.set-target-fps(0); }
+                            }
+                            SpotifyButton {
+                                text: root.target-fps == 30 ? "● 30 FPS" : "30 FPS";
+                                clicked => { root.set-target-fps(30); }
+                            }
+                            SpotifyButton {
+                                text: root.target-fps == 60 ? "● 60 FPS" : "60 FPS";
+                                clicked => { root.set-target-fps(60); }
+                            }
+                        }
+                        Text {
+                            text: "60 FPS halbiert gegenüber Anzeige-Takt (z. B. 120 Hz) die GPU-Last.";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        Text { text: "Visual-Modus"; color: #b3b3b3; font-size: 13px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.visual-mode == "auto" ? "● Auto" : "Auto";
+                                clicked => { root.set-visual-mode("auto"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "fractal" ? "● Fraktal" : "Fraktal";
+                                clicked => { root.set-visual-mode("fractal"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "moire-interference" ? "● Moiré" : "Moiré";
+                                clicked => { root.set-visual-mode("moire-interference"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "droste-cover-zoom" ? "● Droste" : "Droste";
+                                clicked => { root.set-visual-mode("droste-cover-zoom"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "off" ? "● Aus" : "Aus";
+                                clicked => { root.set-visual-mode("off"); }
+                            }
+                        }
+                        Text {
+                            text: "Auto wechselt alle 12 s zwischen Fraktal, Moiré, Droste, Kaleidoskop und Wellen.";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        HorizontalLayout {
+                            padding-top: 14px;
+                            alignment: end;
+                            spacing: 10px;
+                            SpotifyButton {
+                                text: "Abbrechen";
+                                clicked => { root.show-settings = false; }
+                            }
+                            SpotifyButton {
+                                text: "Speichern";
+                                primary: true;
+                                clicked => {
+                                    root.save-settings(soloist-edit.text, jam-edit.text, root.target-fps, viz-check.checked);
+                                    root.show-settings = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -432,7 +432,9 @@ export class VisualizerService {
   }
 
   async start(): Promise<void> {
-    if (this.proc || this.starting) return
+    // Idempotent: läuft die Capture bereits (proc bzw. Windows-IPC-Zustand),
+    // gibt es nichts zu tun – sonst würde resetCaptureState() laufend zählen.
+    if (this.proc || this.starting || !this.stopped) return
     this.starting = true
     try {
       await this.startInternal()
@@ -542,9 +544,15 @@ export class VisualizerService {
     let monitor: string
     try {
       const sink = (await execFileAsync('pactl', ['get-default-sink'])).stdout.trim()
-      if (!sink) return
+      if (!sink) {
+        // Kein Senkname: Capture gilt als nicht gestartet, damit ein späterer
+        // start() (z. B. nach Fenster-Wiederanzeige) nicht ins Leere läuft.
+        this.stopped = true
+        return
+      }
       monitor = `${sink}.monitor`
     } catch {
+      this.stopped = true
       return
     }
     // stop() kann während des async pactl-Aufrufs gerufen worden sein.

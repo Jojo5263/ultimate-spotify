@@ -78,11 +78,6 @@ const api: PartyfyApi = {
     ipcRenderer.on('sonos:changed', listener)
     return () => ipcRenderer.removeListener('sonos:changed', listener)
   },
-  onVisualizerLevels: (cb) => {
-    const listener = (_event: unknown, levels: number[]): void => cb(levels)
-    ipcRenderer.on('visualizer:levels', listener)
-    return () => ipcRenderer.removeListener('visualizer:levels', listener)
-  },
   sendVisualizerPcm: (data) => ipcRenderer.send('visualizer:pcm', data),
   onVisualizerFrame: (cb) => {
     const listener = (_event: unknown, frame: import('../shared/types').VisualizerFrame): void => cb(frame)
@@ -95,7 +90,35 @@ const api: PartyfyApi = {
   hostSetPin: (pin) => ipcRenderer.invoke('host:set-pin', pin) as Promise<{ ok: boolean }>,
   getHostStatus: () =>
     ipcRenderer.invoke('host:status') as Promise<{ hasPin: boolean; unlocked: boolean }>,
-  quit: () => ipcRenderer.send('app:quit')
+  quit: () => ipcRenderer.send('app:quit'),
+  openHostWindow: () => ipcRenderer.invoke('host-window:open') as Promise<{ ok: boolean }>,
+  closeHostWindow: () => ipcRenderer.invoke('host-window:close') as Promise<void>,
+  minimizeHostWindow: () => ipcRenderer.invoke('host-window:minimize') as Promise<void>,
+  getHostSnapshot: () =>
+    ipcRenderer.invoke('host:snapshot-get') as Promise<
+      import('../shared/types').HostSnapshot
+    >,
+  onHostSnapshot: (cb) => {
+    const listener = (_event: unknown, snapshot: import('../shared/types').HostSnapshot): void => cb(snapshot)
+    ipcRenderer.on('host:snapshot', listener)
+    return () => ipcRenderer.removeListener('host:snapshot', listener)
+  },
+  sendHostCommand: (cmd) =>
+    ipcRenderer.invoke('host:command', cmd) as Promise<
+      import('../shared/types').HostCommandResult
+    >,
+  reportDisplayState: (state) => ipcRenderer.send('display:state', state),
+  reportDisplayTelemetry: (report) => ipcRenderer.send('display:telemetry', report),
+  onHostCommand: (cb) => {
+    const listener = (_event: unknown, cmd: import('../shared/types').HostCommand): void => cb(cmd)
+    ipcRenderer.on('host:command-to-display', listener)
+    return () => ipcRenderer.removeListener('host:command-to-display', listener)
+  },
+  onHostBanner: (cb) => {
+    const listener = (_event: unknown, banner: import('../shared/types').HostBanner | null): void => cb(banner)
+    ipcRenderer.on('host:banner', listener)
+    return () => ipcRenderer.removeListener('host:banner', listener)
+  }
 }
 
 contextBridge.exposeInMainWorld('partyfy', api)
