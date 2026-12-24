@@ -68,12 +68,31 @@ export async function setDefaultSink(name) {
 }
 
 /**
- * Spawn a pw-loopback: capture (monitor source) -> playback (sink),
- * with an optional extra delay in seconds for latency compensation.
+ * Argv fuer pw-loopback: capture (Sink-Monitor) -> playback (Sink),
+ * mit optionaler zusaetzlicher Verzoegerung in Sekunden (Latenz-Kompensation).
+ *
+ * Wichtig: Der Capture-Zielknoten ist der Sink selbst, nicht seine
+ * PulseAudio-Monitor-Quelle ("<sink>.monitor" existiert als PipeWire-Knoten
+ * nicht - die Monitor-Ports haengen am Sink-Knoten). Ohne
+ * stream.capture.sink=true findet pw-loopback den Zielknoten nicht und
+ * WirePlumber verkabelt den Capture-Stream stattdessen mit der
+ * Standard-Quelle (z. B. dem Bluetooth-Mikrofon) - der Loopback spielt
+ * dann Stille ab, obwohl er "laeuft".
  */
-export function spawnLoopback({ capture, playback, delaySec = 0, name }) {
-  const args = ['--name', name, '--capture', capture, '--playback', playback]
+export function loopbackArgs({ capture, playback, delaySec = 0, name }) {
+  const captureNode = String(capture).replace(/\.monitor$/, '')
+  const args = [
+    '--name', name,
+    '--capture', captureNode,
+    '--capture-props', '{"stream.capture.sink":true}',
+    '--playback', playback
+  ]
   if (delaySec > 0) args.push('--delay', delaySec.toFixed(3))
+  return args
+}
+
+export function spawnLoopback({ capture, playback, delaySec = 0, name }) {
+  const args = loopbackArgs({ capture, playback, delaySec, name })
   const child = spawn('pw-loopback', args, { detached: true, stdio: 'ignore' })
   child.unref()
   return child.pid

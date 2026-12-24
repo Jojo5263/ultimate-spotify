@@ -32,7 +32,8 @@ needs_build() {
   [ -d node_modules ] || return 0
   [ -f "$BUILD_MARKER" ] || return 0
   # Ist irgendwas unter src/ oder eine der Build-relevanten Dateien neuer als der letzte Build?
-  [ -n "$(find src electron.vite.config.ts package.json -newer "$BUILD_MARKER" -print -quit 2>/dev/null)" ]
+  # hub/ muss mitgeprueft werden: electron-vite bundelt den Audio-Hub-Code in out/main.
+  [ -n "$(find src hub electron.vite.config.ts package.json -newer "$BUILD_MARKER" -print -quit 2>/dev/null)" ]
 }
 
 if [ "$NO_BUILD" -ne 1 ]; then

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { computeDelays, defaultConfig, defaultLatencyForSink } from '../config.js'
-import { parseSinksShort } from '../pipewire.js'
+import { loopbackArgs, parseSinksShort } from '../pipewire.js'
 
 describe('computeDelays', () => {
   test('no outputs -> empty', () => {
@@ -61,6 +61,21 @@ describe('parseSinksShort', () => {
 
   test('ignores garbage lines', () => {
     assert.deepEqual(parseSinksShort('not a sink line\n\n'), [])
+  })
+})
+
+describe('loopbackArgs', () => {
+  test('capture strips the Pulse monitor suffix and captures the sink monitor', () => {
+    const args = loopbackArgs({ capture: 'UltimateMaster.monitor', playback: 'bluez_output.x', name: 'lb' })
+    assert.equal(args[args.indexOf('--capture') + 1], 'UltimateMaster')
+    assert.equal(args[args.indexOf('--capture-props') + 1], '{"stream.capture.sink":true}')
+    assert.equal(args[args.indexOf('--playback') + 1], 'bluez_output.x')
+    assert.ok(!args.includes('--delay'))
+  })
+
+  test('delay only when positive', () => {
+    const args = loopbackArgs({ capture: 'UltimateMaster', playback: 'sink-a', delaySec: 0.22, name: 'lb' })
+    assert.equal(args[args.indexOf('--delay') + 1], '0.220')
   })
 })
 

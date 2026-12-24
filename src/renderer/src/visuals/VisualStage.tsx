@@ -139,7 +139,10 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
   const debugFilterBtnsRef = useRef<Record<string, HTMLButtonElement | null>>({})
 
   const engineRef = useRef<AudioReactiveEngine | null>(null)
-  if (!engineRef.current) engineRef.current = new AudioReactiveEngine()
+  // Sehr reaktive Hüllkurven: kürzere Attack/Release als der Engine-Default
+  // (45/280 ms) – Band-Energien schlagen schneller an und fallen zügiger ab.
+  // Beat-/Trigger-Pulse sind ereignisgesteuert und davon unberührt.
+  if (!engineRef.current) engineRef.current = new AudioReactiveEngine({ attackSec: 0.025, releaseSec: 0.22 })
   const directorRef = useRef<AutoDirector | null>(null)
   if (!directorRef.current) directorRef.current = new AutoDirector()
   const appliedAutoPoolRef = useRef<string>('')
@@ -307,6 +310,24 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       }
     }
 
+    // Slot vor Wiederverwendung komplett leeren: Nicht jede Szene entfernt
+    // ihre DOM-Elemente/Canvas-Inhalte im Dispose (z. B. lässt SpriteArena
+    // das figuresCanvas stehen, MLG-Video kann asynchron nach dem Dispose
+    // angehängt werden). Übrig gebliebene Elemente einer Vorgänger-Szene
+    // würden sonst in der nächsten Szene sichtbar überlagern.
+    const clearSlot = (i: number): void => {
+      bgHostRefs.current[i]?.replaceChildren()
+      animatedRefs.current[i]?.replaceChildren()
+      for (const c of [figuresCanvasRefs.current[i], typoCanvasRefs.current[i], halftoneCanvasRefs.current[i]]) {
+        if (!c || c.width === 0) continue
+        try {
+          c.getContext('2d')?.clearRect(0, 0, c.width, c.height)
+        } catch {
+          // WebGL-Canvas (kein 2D-Kontext) – nichts zu leeren.
+        }
+      }
+    }
+
     const finishTransition = (): void => {
       if (!transition) return
       const from = transition.fromSlot
@@ -314,6 +335,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       scenes[from]?.dispose()
       scenes[from] = null
       sceneKeys[from] = null
+      clearSlot(from)
       const fromEl = slotEl(from)
       const toEl = slotEl(to)
       if (fromEl) {
@@ -330,6 +352,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
 
     const startTransition = (key: string, nowMs: number, cssW: number, cssH: number, scale: number): void => {
       if (sceneKeys[activeSlot] === null && !transition) {
+        clearSlot(0)
         const scene = createScene(key)
         scene.init(slotCtx(0))
         scenes[0] = scene
@@ -344,6 +367,7 @@ export const VisualStage = forwardRef<VisualStageHandle, Props>(function VisualS
       if (sceneKeys[activeSlot] === key) return
       const fromSlot = activeSlot
       const toSlot = 1 - fromSlot
+      clearSlot(toSlot)
       const scene = createScene(key)
       scene.init(slotCtx(toSlot))
       scenes[toSlot] = scene
