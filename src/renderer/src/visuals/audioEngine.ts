@@ -2176,6 +2176,7 @@ export class AudioReactiveEngine {
       // Maximal ein aggressiver Hero-Effekt: Drop-Schock bricht Snare-Akzent ab.
       this.lastSnareAccentAt = -Infinity
     }
+    const pulseCap = this.reducedMotion ? 0.25 : (this.style === 'concert' ? 2.4 : (this.gentle ? 1.0 : 1.6))
     const dropPulse =
       this.dropStartedAt === -Infinity
         ? 0
@@ -2399,7 +2400,6 @@ export class AudioReactiveEngine {
     )
     const lyricPulse = this.lyricPulseAt === -Infinity ? 0 : Math.exp(-(nowMs - this.lyricPulseAt) / 650)
     const heroActive = !hold.isHolding && (dropShockPulse > 0.05 || snareAccentPulse > 0.05)
-    const pulseCap = this.reducedMotion ? 0.25 : (this.style === 'concert' ? 2.4 : (this.gentle ? 1.0 : 1.6))
 
     // Release-Erkennung des Hold-Snapshots (Offset gilt mit).
     let holdReleased = false
