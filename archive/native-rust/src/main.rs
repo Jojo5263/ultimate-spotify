@@ -18,6 +18,29 @@ use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
+/// Auto-Szenen-Schalter in der UI aus der Whitelist ableiten
+/// (leere Liste = alle Szenen aktiv, wie in Electron).
+fn sync_auto_scene_props(ui: &MainWindow, whitelist: &[String]) {
+    let eff = |k: &str| whitelist.is_empty() || whitelist.iter().any(|x| x == k);
+    ui.set_auto_julia(eff("fractal:julia"));
+    ui.set_auto_kaleido(eff("fractal:kaleido"));
+    ui.set_auto_waves(eff("fractal:waves"));
+    ui.set_auto_moire(eff("moire-interference"));
+    ui.set_auto_droste(eff("droste-cover-zoom"));
+    ui.set_auto_lens(eff("gravitational-lens"));
+    ui.set_auto_liquid(eff("liquid-chrome-metaballs"));
+    ui.set_auto_rorschach(eff("rorschach-ink"));
+    ui.set_auto_xy(eff("xy-oscilloscope"));
+    ui.set_auto_halftone(eff("halftone-popart"));
+    ui.set_auto_tilewave(eff("cover-tile-wave"));
+    ui.set_auto_terrain(eff("fft-terrain-flyover"));
+    ui.set_auto_rutetra(eff("rutt-etra-relief"));
+    ui.set_auto_illuminati(eff("illuminati"));
+    ui.set_auto_gray(eff("gray-scott-rd"));
+    ui.set_auto_slit(eff("slit-scan"));
+    ui.set_auto_typo(eff("typo-echo"));
+}
+
 fn fmt_time(ms: i64) -> String {
     let total = (ms.max(0) / 1000) as u64;
     format!("{}:{:02}", total / 60, total % 60)
@@ -59,6 +82,7 @@ fn spawn_cover_fetch(
     bg_sink: Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>,
     pixels_sink: visuals::SharedCover,
     color_sink: visuals::SharedCoverColor,
+    blur_px: i32,
 ) {
     std::thread::spawn(move || {
         let Ok(resp) = ureq::get(&url).call() else { return };
@@ -80,28 +104,22 @@ fn spawn_cover_fetch(
             *g = Some((w, h, raw.clone()));
         }
         {
-            let mut acc = [0u64; 3];
-            let mut n = 0u64;
-            for px in raw.chunks(4).step_by(17) {
-                if px.len() == 4 && px[3] > 10 {
-                    acc[0] += px[0] as u64;
-                    acc[1] += px[1] as u64;
-                    acc[2] += px[2] as u64;
-                    n += 1;
-                }
-            }
-            if n > 0 {
-                if let Ok(mut g) = color_sink.lock() {
-                    *g = [
-                        acc[0] as f32 / n as f32 / 255.0,
-                        acc[1] as f32 / n as f32 / 255.0,
-                        acc[2] as f32 / n as f32 / 255.0,
-                    ];
-                }
+            // Cover-Palette (A/B/C) wie in Electron `extractPalette`.
+            let pal = visuals::palette_from_cover(&raw, w, h);
+            if let Ok(mut g) = color_sink.lock() {
+                *g = pal;
             }
         }
         // Karaoke-Hintergrund: klein vorblurren, wird auf Bildschirmgröße gestreckt.
-        let small = img.thumbnail(160, 90).blur(2.5).thumbnail(128, 72).to_rgba8();
+        // Electron setzt die Blur in Anzeige-Pixeln (Default 42 ≈ Radius 2,8
+        // auf dem 128er-Canvas) – hier entsprechend skalieren.
+        let radius = (blur_px as f32 / 15.0).clamp(0.0, 8.0);
+        let blurred = if radius > 0.05 {
+            img.thumbnail(160, 90).blur(radius)
+        } else {
+            img.thumbnail(160, 90)
+        };
+        let small = blurred.thumbnail(128, 72).to_rgba8();
         let (bw, bh) = (small.width(), small.height());
         let braw = small.as_raw().to_vec();
         if let Ok(mut g) = bg_sink.lock() {
@@ -280,6 +298,7 @@ fn demo_state() -> BridgeState {
         album: Some("Demo-Album".to_string()),
         cover: None,
         duration_ms: Some(dur),
+        bpm: None,
     };
     let mk = |name: &str, artist: &str, dur: u64| QueueEntry {
         uid: name.to_string(),
@@ -358,10 +377,19 @@ fn main() {
     let pending_visual: visuals::SharedFrame = Arc::new(Mutex::new(None));
     let visual_cover: visuals::SharedCover = Arc::new(Mutex::new(None));
     let visual_cover_color: visuals::SharedCoverColor =
-        Arc::new(Mutex::new([0.12, 0.84, 0.38]));
+        Arc::new(Mutex::new(visuals::fallback_palette("")));
     let visual_mode_str = Arc::new(Mutex::new(settings.visualMode.clone()));
     let visual_intensity = Arc::new(Mutex::new(settings.visualIntensity));
     let visuals_enabled = Arc::new(AtomicBool::new(settings.karaokeVisualsEnabled));
+    let visual_offset = Arc::new(Mutex::new(settings.visualOffsetMs as i64));
+    let visual_auto_scenes = Arc::new(Mutex::new(settings.visualAutoScenes.clone()));
+    let visual_quality = Arc::new(Mutex::new(settings.visualQuality.clone()));
+    let visual_engine = Arc::new(Mutex::new(visuals::EngineConfig::from_settings(&settings)));
+    // Renderer läuft nur bei sichtbarem Karaoke-Overlay (das Visual-Bild
+    // wird sonst nirgends gezeigt); der 100-ms-State-Timer hält dieses
+    // Flag synchron, `--karaoke` startet sichtbar.
+    let karaoke_visible = Arc::new(AtomicBool::new(args.iter().any(|a| a == "--karaoke")));
+    let visual_pool: visuals::FramePool = Arc::new(Mutex::new(Vec::new()));
     visuals::spawn_renderer(
         Arc::new(AtomicBool::new(true)),
         demo,
@@ -373,6 +401,12 @@ fn main() {
         visual_intensity.clone(),
         target_fps.clone(),
         visuals_enabled.clone(),
+        visual_offset.clone(),
+        visual_auto_scenes.clone(),
+        visual_quality.clone(),
+        visual_engine.clone(),
+        karaoke_visible.clone(),
+        visual_pool.clone(),
     );
     let lyrics_shared: Arc<Mutex<LyricsState>> = Arc::new(Mutex::new(if demo {
         demo_lyrics_state()
@@ -402,6 +436,18 @@ fn main() {
     ui.set_target_fps(settings.normalized_target_fps());
     ui.set_visualizer_enabled(settings.visualizerEnabled);
     ui.set_visual_mode(settings.visualMode.clone().into());
+    ui.set_ticker_text(settings.tickerText.clone().into());
+    ui.set_bg_blur(settings.blur);
+    ui.set_visual_dim(settings.visualDim);
+    ui.set_visual_offset_ms(settings.visualOffsetMs);
+    ui.set_visual_intensity_pct((settings.visualIntensity * 100.0).round() as i32);
+    ui.set_karaoke_visuals_enabled(settings.karaokeVisualsEnabled);
+    ui.set_main_lyrics_enabled(settings.mainLyricsEnabled);
+    ui.set_lyric_offset_ms(settings.lyricOffsetMs as i32);
+    ui.set_visual_quality(settings.visualQuality.clone().into());
+    ui.set_typo_echo_enabled(settings.visualTypoEchoEnabled);
+    ui.set_typo_opacity_pct((settings.visualTypoEchoOpacity.clamp(0.0, 1.0) * 100.0).round() as i32);
+    sync_auto_scene_props(&ui, &settings.visualAutoScenes);
     if !windowed {
         // Keine feste 1920×1080-Größe vorgeben: Fullscreen übernimmt
         // die Größe des Ausgabegeräts (auf dem 1280×1024-Monitor wäre
@@ -482,11 +528,13 @@ fn main() {
         let shared = settings_shared.clone();
         let mode_str = visual_mode_str.clone();
         let qr_sink = pending_qr.clone();
-        ui.on_save_settings(move |soloist, jam, fps_value, enabled| {
+        let engine = visual_engine.clone();
+        ui.on_save_settings(move |soloist, jam, fps_value, enabled, ticker| {
             settings.soloistUrl = soloist.to_string();
             settings.jamUrl = jam.to_string();
             settings.visualTargetFps = fps_value;
             settings.visualizerEnabled = enabled;
+            settings.tickerText = ticker.to_string();
             // Visual-Modus nicht mit dem (möglicherweise älteren) Snapshot überschreiben.
             if let Ok(m) = mode_str.lock() {
                 settings.visualMode = m.clone();
@@ -495,6 +543,12 @@ fn main() {
             spawn_qr(jam.to_string(), qr_sink.clone());
             if let Ok(mut g) = shared.lock() {
                 *g = settings.clone();
+            }
+            // Engine-Parameter aus dem neuen Snapshot (DB-BPM bleibt).
+            if let Ok(mut e) = engine.lock() {
+                let db = e.db_bpm_raw;
+                *e = visuals::EngineConfig::from_settings(&settings);
+                e.db_bpm_raw = db;
             }
             if let Ok(mut g) = url.lock() {
                 *g = soloist.to_string();
@@ -508,6 +562,7 @@ fn main() {
                 ui.set_jam_url(jam);
                 ui.set_visualizer_enabled(enabled);
                 ui.set_target_fps(settings.normalized_target_fps());
+                ui.set_ticker_text(ticker);
             }
         });
     }
@@ -526,7 +581,10 @@ fn main() {
                 g.save();
             }
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_visual_mode(value);
+                ui.set_visual_mode(value.clone());
+                if value == "off" {
+                    ui.set_visual_image(slint::Image::default());
+                }
             }
         });
     }
@@ -549,16 +607,212 @@ fn main() {
         });
     }
     {
+        let ui_weak = ui.as_weak();
         let shared = settings_shared.clone();
         ui.on_lyric_offset_delta(move |delta| {
+            let mut next = 0i64;
             if let Ok(mut g) = shared.lock() {
-                let next = if delta == 0 {
+                next = if delta == 0 {
                     0
                 } else {
-                    (g.lyricOffsetMs + delta as i64).clamp(-5000, 5000)
+                    (g.lyricOffsetMs + delta as i64).clamp(-10000, 10000)
                 };
                 g.lyricOffsetMs = next;
                 g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_lyric_offset_ms(next as i32);
+            }
+        });
+    }
+
+    // Erweiterte Visual-/Karaoke-Einstellungen: wirken sofort und
+    // werden direkt persistiert (wie der Modus-Schalter oben).
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        let enabled_flag = visuals_enabled.clone();
+        ui.on_set_karaoke_visuals(move |enabled| {
+            enabled_flag.store(enabled, Ordering::Relaxed);
+            if let Ok(mut g) = shared.lock() {
+                g.karaokeVisualsEnabled = enabled;
+                g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_karaoke_visuals_enabled(enabled);
+                if !enabled {
+                    ui.set_visual_image(slint::Image::default());
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        let intensity = visual_intensity.clone();
+        ui.on_visual_intensity_delta(move |delta| {
+            let mut pct = 100i32;
+            if let Ok(mut g) = shared.lock() {
+                pct = ((g.visualIntensity * 100.0).round() as i32 + delta).clamp(0, 150);
+                g.visualIntensity = pct as f64 / 100.0;
+                g.save();
+            }
+            if let Ok(mut v) = intensity.lock() {
+                *v = pct as f64 / 100.0;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_visual_intensity_pct(pct);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        ui.on_bg_blur_delta(move |delta| {
+            let mut next = 42i32;
+            if let Ok(mut g) = shared.lock() {
+                next = (g.blur + delta).clamp(0, 100);
+                g.blur = next;
+                g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_bg_blur(next);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        ui.on_visual_dim_delta(move |delta| {
+            let mut next = 45i32;
+            if let Ok(mut g) = shared.lock() {
+                next = (g.visualDim + delta).clamp(0, 80);
+                g.visualDim = next;
+                g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_visual_dim(next);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        let offset = visual_offset.clone();
+        ui.on_visual_offset_delta(move |delta| {
+            let mut next = 0i32;
+            if let Ok(mut g) = shared.lock() {
+                next = if delta == 0 {
+                    0
+                } else {
+                    (g.visualOffsetMs + delta).clamp(-500, 500)
+                };
+                g.visualOffsetMs = next;
+                g.save();
+            }
+            if let Ok(mut v) = offset.lock() {
+                *v = next as i64;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_visual_offset_ms(next);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        ui.on_set_main_lyrics(move |enabled| {
+            if let Ok(mut g) = shared.lock() {
+                g.mainLyricsEnabled = enabled;
+                g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_main_lyrics_enabled(enabled);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        ui.on_set_typo_echo(move |enabled| {
+            if let Ok(mut g) = shared.lock() {
+                g.visualTypoEchoEnabled = enabled;
+                g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_typo_echo_enabled(enabled);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        ui.on_typo_opacity_delta(move |delta| {
+            let mut pct = 35i32;
+            if let Ok(mut g) = shared.lock() {
+                pct = ((g.visualTypoEchoOpacity.clamp(0.0, 1.0) * 100.0).round() as i32 + delta).clamp(0, 100);
+                g.visualTypoEchoOpacity = pct as f64 / 100.0;
+                g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_typo_opacity_pct(pct);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        let quality = visual_quality.clone();
+        ui.on_set_visual_quality(move |value| {
+            if let Ok(mut g) = quality.lock() {
+                *g = value.to_string();
+            }
+            if let Ok(mut g) = shared.lock() {
+                g.visualQuality = value.to_string();
+                g.save();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_visual_quality(value);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let shared = settings_shared.clone();
+        let auto_scenes = visual_auto_scenes.clone();
+        ui.on_toggle_auto_scene(move |key| {
+            let key = key.to_string();
+            let mut stored: Vec<String> = Vec::new();
+            if let Ok(mut g) = shared.lock() {
+                let mut eff: Vec<String> = if g.visualAutoScenes.is_empty() {
+                    visuals::SceneId::AUTO_POOL
+                        .iter()
+                        .map(|s| s.key().to_string())
+                        .collect()
+                } else {
+                    g.visualAutoScenes.clone()
+                };
+                if eff.iter().any(|k| k == &key) {
+                    eff.retain(|k| k != &key);
+                } else {
+                    eff.push(key.clone());
+                }
+                stored = if eff.is_empty() {
+                    // Mindestens eine Szene bleibt aktiv (Electron-regel).
+                    g.visualAutoScenes.clone()
+                } else if eff.len() >= visuals::SceneId::AUTO_POOL.len() {
+                    Vec::new()
+                } else {
+                    eff
+                };
+                g.visualAutoScenes = stored.clone();
+                g.save();
+            }
+            if let Ok(mut v) = auto_scenes.lock() {
+                *v = stored.clone();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_auto_scene_props(&ui, &stored);
             }
         });
     }
@@ -704,8 +958,12 @@ fn main() {
     let mut last_cover_url = String::new();
     let mut last_lyrics_sig = String::new();
     let mut last_lyric_idx: i64 = -999;
+    let mut last_fill: f32 = -1.0;
     let mut last_hub_version: u64 = 0;
     let mut hub_poll_counter: u32 = 0;
+    let mut typo_echo = visuals::TypoEcho::new();
+    let mut typo_last = Instant::now();
+    let typo_started = Instant::now();
     let mut fullscreen_retry_done = windowed;
     let state_timer = slint::Timer::default();
     {
@@ -715,15 +973,19 @@ fn main() {
         let karaoke_bg_sink = pending_karaoke_bg.clone();
         let lyrics = lyrics_shared.clone();
         let settings_for_lyrics = settings_shared.clone();
-        let visual_sink = pending_visual.clone();
+        let karaoke_visible_t = karaoke_visible.clone();
         let qr_sink = pending_qr.clone();
         let visual_cover_t = visual_cover.clone();
         let visual_color_t = visual_cover_color.clone();
+        let visual_engine_t = visual_engine.clone();
         state_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(100),
             move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
+                // Karaoke-Sichtbarkeit an den Visual-Renderer spiegeln
+                // (gate: kein Rendern bei geschlossenem Overlay).
+                karaoke_visible_t.store(ui.get_karaoke_open(), Ordering::Relaxed);
                 // Fullscreen nach dem ersten Mapping erneut anstoßen:
                 // manche WMs ignorieren den Aufruf vor dem Sichtbarwerden.
                 if !fullscreen_retry_done {
@@ -748,15 +1010,9 @@ fn main() {
                         ui.set_karaoke_bg(slint::Image::from_rgba8(buffer));
                     }
                 }
-                // Gerendertes Visual-Frame + Jam-QR übernehmen.
-                if let Ok(mut g) = visual_sink.lock() {
-                    if let Some((w, h, raw)) = g.take() {
-                        let mut buffer: slint::SharedPixelBuffer<slint::Rgba8Pixel> =
-                            slint::SharedPixelBuffer::new(w, h);
-                        buffer.make_mut_bytes().copy_from_slice(&raw);
-                        ui.set_visual_image(slint::Image::from_rgba8(buffer));
-                    }
-                }
+                // Jam-QR übernehmen. (Visual-Frames laufen über den
+                // eigenen Visual-Timer unten – der 100-ms-Takt hier würde
+                // die Visuals auf 10 FPS deckeln.)
                 if let Ok(mut g) = qr_sink.lock() {
                     if let Some((w, h, raw)) = g.take() {
                         let mut buffer: slint::SharedPixelBuffer<slint::Rgba8Pixel> =
@@ -875,6 +1131,10 @@ fn main() {
                         ui.set_track_title(t.name.clone().into());
                         ui.set_track_artists(t.artists.join(", ").into());
                         ui.set_track_album(t.album.clone().unwrap_or_default().into());
+                        // Datenbank-BPM für den Grid-Lock (falls geliefert).
+                        if let Ok(mut e) = visual_engine_t.lock() {
+                            e.db_bpm_raw = t.bpm.map(|b| b as f32).unwrap_or(0.0);
+                        }
                         // Songtext-Abruf für den neuen Track anstoßen.
                         if !demo {
                             spawn_lyrics_fetch(query_from_track(t), false, lyrics.clone());
@@ -911,12 +1171,17 @@ fn main() {
                 if let Some(url) = track.as_ref().and_then(|t| t.cover.clone()) {
                     if url != last_cover_url {
                         last_cover_url = url.clone();
+                        let blur_px = settings_for_lyrics
+                            .lock()
+                            .map(|g| g.blur)
+                            .unwrap_or(42);
                         spawn_cover_fetch(
                             url,
                             cover_sink.clone(),
                             karaoke_bg_sink.clone(),
                             visual_cover_t.clone(),
                             visual_color_t.clone(),
+                            blur_px,
                         );
                     }
                 }
@@ -951,65 +1216,190 @@ fn main() {
                 if lyric_sig != last_lyrics_sig {
                     last_lyrics_sig = lyric_sig.clone();
                     last_lyric_idx = -999;
+                    last_fill = -1.0;
                 }
+                // Offset-Anzeige in jedem Zustand aktuell halten (sonst
+                // steht im Footer z. B. nur „Offset “ ohne Wert).
+                let lyric_offset = settings_for_lyrics
+                    .lock()
+                    .map(|g| g.lyricOffsetMs)
+                    .unwrap_or(0);
+                ui.set_lyric_offset_label(
+                    format!("{:.2}s", lyric_offset as f32 / 1000.0).into(),
+                );
                 if lyric_snap.status == LyricsStatus::Ready && !lyric_snap.lines.is_empty() {
-                    let offset = settings_for_lyrics
-                        .lock()
-                        .map(|g| g.lyricOffsetMs)
-                        .unwrap_or(0);
-                    let pos_for_lyrics = pos_est - offset;
-                    let ends = lyrics::line_ends(&lyric_snap.lines, dur_ms);
+                    // Plain-Texte (ohne Zeiten) proportional über die
+                    // Dauer verteilen, damit Zeile/Füllung/Scroll mitlaufen.
+                    let eff_lines =
+                        lyrics::with_estimated_times(&lyric_snap.lines, dur_ms);
+                    // Electron-Konvention: +Offset = Text früher.
+                    let pos_for_lyrics = pos_est + lyric_offset;
+                    let ends = lyrics::line_ends(&eff_lines, dur_ms);
+                    // Wortgewichteter Füllstand der aktiven Zeile (0..1)
+                    // für das Karaoke-Fill-Overlay in Slint.
                     let (idx, fill, pause) =
-                        lyrics::current_line(&lyric_snap.lines, &ends, pos_for_lyrics);
-                    ui.set_lyric_fill(fill);
+                        lyrics::current_line(&eff_lines, &ends, pos_for_lyrics);
                     ui.set_lyric_pause(pause);
-                    ui.set_lyric_offset_label(format!("{:.2}s", offset as f32 / 1000.0).into());
+                    let total_text = eff_lines.iter().filter(|l| !l.text.is_empty()).count();
+                    let sung = match idx {
+                        Some(i) => eff_lines[..=i].iter().filter(|l| !l.text.is_empty()).count(),
+                        None => 0,
+                    };
                     ui.set_lyric_index_label(
                         match idx {
-                            Some(i) => format!("Zeile {} / {}", i + 1, lyric_snap.lines.len()),
-                            None => format!("Zeile – / {}", lyric_snap.lines.len()),
+                            Some(_) if pause => {
+                                format!("Pause · Zeile {} / {}", sung, total_text)
+                            }
+                            Some(_) => format!("Zeile {} / {}", sung, total_text),
+                            None => format!("Intro · {} Zeilen", total_text),
                         }
                         .into(),
                     );
                     let cur_text = idx
-                        .map(|i| lyric_snap.lines[i].text.clone())
+                        .map(|i| eff_lines[i].text.clone())
                         .unwrap_or_default();
                     ui.set_lyric_current(cur_text.into());
                     let prev_text = idx
-                        .and_then(|i| if i > 0 { lyric_snap.lines.get(i - 1) } else { None })
+                        .and_then(|i| if i > 0 { eff_lines.get(i - 1) } else { None })
                         .map(|l| l.text.clone())
                         .unwrap_or_default();
                     ui.set_lyric_prev(prev_text.into());
                     let next_text = idx
-                        .and_then(|i| lyric_snap.lines.get(i + 1))
+                        .and_then(|i| eff_lines.get(i + 1))
                         .map(|l| l.text.clone())
                         .unwrap_or_default();
                     ui.set_lyric_next(next_text.into());
                     let idx_key = idx.map(|i| i as i64).unwrap_or(-1);
-                    if idx_key != last_lyric_idx {
+                    let idx_changed = idx_key != last_lyric_idx;
+                    // Zeilen neu aufbauen bei Zeilenwechsel oder wenn sich
+                    // der Füllstand der aktiven Zeile sichtbar bewegt hat
+                    // (100-ms-Takt: >1 % Schritte, Slint animiert dazwischen).
+                    if idx_changed || (fill - last_fill).abs() > 0.01 {
                         last_lyric_idx = idx_key;
-                        let rows: Vec<LyricRow> = lyric_snap
-                            .lines
+                        last_fill = fill;
+                        // In einer Pause keine Zeile als aktiv markieren
+                        // (Vorherige bleibt nur gedimmt wie „past“).
+                        let rows: Vec<LyricRow> = eff_lines
                             .iter()
                             .enumerate()
                             .map(|(i, l)| LyricRow {
                                 text: l.text.clone().into(),
-                                active: idx == Some(i),
+                                active: !pause && idx == Some(i),
+                                past: match idx {
+                                    Some(cur) => i < cur || (i == cur && pause),
+                                    None => false,
+                                },
+                                fill: if !pause && idx == Some(i) {
+                                    fill
+                                } else if match idx {
+                                    Some(cur) => i < cur,
+                                    None => false,
+                                } {
+                                    1.0
+                                } else {
+                                    0.0
+                                },
                             })
                             .collect();
                         ui.set_lyric_lines(slint::ModelRc::new(slint::VecModel::from(rows)));
                     }
+                    if idx_changed {
+                        // Auto-Scroll: aktive Zeile auf ~43% der
+                        // Listenhöhe zentrieren (wie im Electron-Original),
+                        // geklemmt auf den Scrollbereich. Die Slint-Seite
+                        // bindet viewport-y an diesen Wert (mit Animation).
+                        // 62px = Zeilenhöhe in main.slint; ~190px = Kopf/
+                        // Fußzeile/Abstände der Karaoke-Ansicht.
+                        let win_h = ui.window().size().height as f32
+                            / ui.window().scale_factor();
+                        let viewport_h = (win_h - 190.0).max(200.0);
+                        let line_h = 62.0f32;
+                        let total_h = eff_lines.len() as f32 * line_h;
+                        let target = match idx {
+                            Some(i) => {
+                                i as f32 * line_h + line_h / 2.0 - viewport_h * 0.43
+                            }
+                            None => 0.0,
+                        };
+                        let scroll =
+                            target.clamp(0.0, (total_h - viewport_h).max(0.0));
+                        ui.set_lyric_scroll_y(scroll);
+                    }
                 } else {
-                    ui.set_lyric_fill(0.0);
                     ui.set_lyric_pause(false);
                     ui.set_lyric_current("".into());
                     ui.set_lyric_prev("".into());
                     ui.set_lyric_next("".into());
+                    ui.set_lyric_index_label("".into());
                     if last_lyric_idx != -998 {
                         last_lyric_idx = -998;
+                        last_fill = -1.0;
+                        ui.set_lyric_scroll_y(0.0);
                         ui.set_lyric_lines(slint::ModelRc::new(slint::VecModel::from(
                             Vec::<LyricRow>::new(),
                         )));
+                    }
+                }
+
+                // ── Typo-Echo-Overlay (Slice D): Wort/Fade aus der
+                // aktuellen Lyricszeile (Fallback: Titel + Artist),
+                // Größe/Drift/Farbe wie Electron `drawTypoEcho`.
+                {
+                    let (typo_enabled, typo_opacity, reduced, gentle, intensity) = settings_for_lyrics
+                        .lock()
+                        .map(|g| {
+                            (
+                                g.visualTypoEchoEnabled,
+                                g.visualTypoEchoOpacity.clamp(0.0, 1.0) as f32,
+                                g.visualReducedMotion,
+                                g.visualGentle,
+                                g.visualIntensity as f32,
+                            )
+                        })
+                        .unwrap_or((false, 0.35, false, true, 1.0));
+                    let mode_is_typo = ui.get_visual_mode() == "typo-echo";
+                    let line_text = ui.get_lyric_current().to_string();
+                    let fallback = track
+                        .as_ref()
+                        .map(|t| format!("{} {}", t.name, t.artists.join(", ")))
+                        .unwrap_or_default();
+                    let desired = visuals::extract_typo_word(&line_text, &fallback);
+                    let now = Instant::now();
+                    let dt = now.duration_since(typo_last).as_secs_f32();
+                    typo_last = now;
+                    typo_echo.update(&desired, dt, reduced);
+                    ui.set_typo_word(typo_echo.word.clone().into());
+                    let base_opacity = if mode_is_typo { 0.8 } else { typo_opacity };
+                    let alpha = if typo_enabled || mode_is_typo {
+                        visuals::typo_echo_alpha(base_opacity, typo_echo.fade, intensity, gentle || reduced)
+                    } else {
+                        0.0
+                    };
+                    ui.set_typo_opacity(alpha);
+                    let scale = ui.window().scale_factor().max(0.1);
+                    let win_size = ui.window().size();
+                    let win_w = win_size.width as f32 / scale;
+                    let win_h = win_size.height as f32 / scale;
+                    let min_dim = win_w.min(win_h);
+                    let mut font = min_dim * 0.36;
+                    let est_width = typo_echo.word.chars().count() as f32 * 0.78 * font;
+                    if est_width > win_w * 1.25 && est_width > 0.0 {
+                        font *= (win_w * 1.25) / est_width;
+                    }
+                    ui.set_typo_font_size(font);
+                    let tsec = typo_started.elapsed().as_secs_f32();
+                    let damp = if reduced { 0.3 } else { 1.0 };
+                    ui.set_typo_drift_x((tsec * 0.13).sin() * min_dim * 0.1 * damp);
+                    // Electron-`flowY` ist 0 → kein vertikaler Drift.
+                    ui.set_typo_drift_y(0.0);
+                    if let Ok(g) = visual_color_t.lock() {
+                        let a = g[2];
+                        let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        ui.set_typo_color(slint::Color::from_rgb_u8(
+                            to_u8(a[0]),
+                            to_u8(a[1]),
+                            to_u8(a[2]),
+                        ));
                     }
                 }
             },
@@ -1058,9 +1448,53 @@ fn main() {
             },
         );
     }
+    // ── Visual-Timer: Frame-Abholung im Render-Takt (FPS-Gate wie beim
+    // Viz-Timer). Pollt alle 8 ms die Sink und übernimmt höchstens einen
+    // Frame pro Ziel-FPS-Intervall – statt wie bisher nur alle 100 ms
+    // (10 FPS trotz 60-FPS-Renderer, ~5 von 6 Frames ungenutzt verworfen).
+    // Der Puffer geht danach in den Pool zurück (Renderer nutzt ihn wieder).
+    let visual_timer = slint::Timer::default();
+    {
+        let ui_weak = ui.as_weak();
+        let sink = pending_visual.clone();
+        let pool = visual_pool.clone();
+        let fps = target_fps.clone();
+        let mut last_emit = Instant::now();
+        visual_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(8),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let target = fps.lock().map(|g| *g).unwrap_or(0);
+                if target > 0
+                    && last_emit.elapsed()
+                        < Duration::from_secs_f32((1.0 / target as f32).max(0.001))
+                {
+                    return;
+                }
+                let frame = sink.lock().ok().and_then(|mut g| g.take());
+                if let Some((w, h, raw)) = frame {
+                    last_emit = Instant::now();
+                    let need = (w * h * 4) as usize;
+                    if raw.len() >= need {
+                        let mut buffer: slint::SharedPixelBuffer<slint::Rgba8Pixel> =
+                            slint::SharedPixelBuffer::new(w, h);
+                        buffer.make_mut_bytes().copy_from_slice(&raw[..need]);
+                        ui.set_visual_image(slint::Image::from_rgba8(buffer));
+                    }
+                    if let Ok(mut pg) = pool.lock() {
+                        if pg.len() < 2 {
+                            pg.push(raw);
+                        }
+                    }
+                }
+            },
+        );
+    }
     // Timer müssen bis zum Fenster-Ende am Leben bleiben.
     std::mem::forget(state_timer);
     std::mem::forget(viz_timer);
+    std::mem::forget(visual_timer);
 
     ui.run().expect("Slint-Event-Loop beendet sich mit Fehler");
 }

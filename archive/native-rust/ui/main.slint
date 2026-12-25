@@ -64,6 +64,9 @@ export struct QueueRow {
 export struct LyricRow {
     text: string,
     active: bool,
+    past: bool,
+    // Gesungener Anteil der aktiven Zeile 0..1 (wortgewichtet, Rust).
+    fill: float,
 }
 
 export struct HubRow {
@@ -132,13 +135,61 @@ export component MainWindow inherits Window {
     in property <string> lyric-prev;
     in property <string> lyric-current;
     in property <string> lyric-next;
-    in property <float> lyric-fill;
     in property <bool> lyric-pause;
     in property <[LyricRow]> lyric-lines;
     in property <string> lyric-index-label;
     in property <string> lyric-offset-label;
+    in property <length> lyric-scroll-y;
+    in-out property <int> lyric-offset-ms;
+    // Erweiterte Karaoke-/Visual-Einstellungen (F1, persistiert in Rust)
+    in property <string> ticker-text;
+    in-out property <int> bg-blur: 42;
+    in-out property <int> visual-dim: 45;
+    in-out property <int> visual-offset-ms;
+    in-out property <int> visual-intensity-pct: 100;
+    in-out property <bool> karaoke-visuals-enabled: true;
+    in-out property <bool> main-lyrics-enabled: true;
+    in-out property <string> visual-quality: "auto";
+    // Auto-Szenen-Auswahl (effektiv aktiv, leerer Whitelist = alle an)
+    in-out property <bool> auto-julia: true;
+    in-out property <bool> auto-kaleido: true;
+    in-out property <bool> auto-waves: true;
+    in-out property <bool> auto-moire: true;
+    in-out property <bool> auto-droste: true;
+    in-out property <bool> auto-lens: true;
+    in-out property <bool> auto-liquid: true;
+    in-out property <bool> auto-rorschach: true;
+    in-out property <bool> auto-xy: true;
+    in-out property <bool> auto-halftone: true;
+    in-out property <bool> auto-tilewave: true;
+    in-out property <bool> auto-terrain: true;
+    in-out property <bool> auto-rutetra: true;
+    in-out property <bool> auto-illuminati: true;
+    in-out property <bool> auto-gray: true;
+    in-out property <bool> auto-slit: true;
+    in-out property <bool> auto-typo: true;
+    // Typo-Echo (Slice D): Overlay-Text über der Visual-Szene, Wort/Fade
+    // berechnet Rust aus Lyricszeile bzw. Tracktitel.
+    in-out property <bool> typo-echo-enabled: false;
+    in-out property <int> typo-opacity-pct: 35;
+    in property <string> typo-word;
+    in property <float> typo-opacity: 0.0;
+    in property <length> typo-font-size: 100px;
+    in property <length> typo-drift-x: 0px;
+    in property <length> typo-drift-y: 0px;
+    in property <color> typo-color: #ffffff;
 
-    callback save-settings(string, string, int, bool);
+    callback save-settings(string, string, int, bool, string);
+    callback set-karaoke-visuals(bool);
+    callback visual-intensity-delta(int);
+    callback bg-blur-delta(int);
+    callback visual-dim-delta(int);
+    callback visual-offset-delta(int);
+    callback set-main-lyrics(bool);
+    callback set-typo-echo(bool);
+    callback typo-opacity-delta(int);
+    callback set-visual-quality(string);
+    callback toggle-auto-scene(string);
     callback skip-next();
     callback prev-track();
     callback toggle-play();
@@ -186,6 +237,15 @@ export component MainWindow inherits Window {
             }
             if ((event.text == "h" || event.text == "H") && !root.show-settings) {
                 root.show-hub = !root.show-hub;
+                return EventResult.accept;
+            }
+            // V schaltet im Karaoke-Modus den Visual-Modus durch
+            // (Auto → Fraktal → Moiré → Droste → Aus), wie in Electron.
+            if ((event.text == "v" || event.text == "V") && root.karaoke-open && !root.show-settings) {
+                root.visual-mode = root.visual-mode == "auto" ? "fractal" : root.visual-mode == "fractal" ? "moire-interference" : root.visual-mode == "moire-interference" ? "droste-cover-zoom" : root.visual-mode == "droste-cover-zoom" ? "off" : "auto";
+                root.karaoke-visuals-enabled = root.visual-mode != "off";
+                root.set-visual-mode(root.visual-mode);
+                root.set-karaoke-visuals(root.visual-mode != "off");
                 return EventResult.accept;
             }
             if (event.text == "," || event.text == "<") {
@@ -668,7 +728,7 @@ export component MainWindow inherits Window {
                                         clicked => { root.show-settings = true; }
                                     }
                                 }
-                                if root.lyric-current != "": Text {
+                                if root.lyric-current != "" && root.main-lyrics-enabled: Text {
                                     text: root.lyric-current;
                                     color: #ffffff;
                                     font-size: 24px;
@@ -1216,11 +1276,33 @@ export component MainWindow inherits Window {
                 x: 0px; y: 0px;
                 width: parent.width; height: parent.height;
                 source: root.visual-image;
+                opacity: (root.visual-mode == "off" || !root.karaoke-visuals-enabled) ? 0.0 : 1.0;
             }
+            // Abdunklung hinter dem Text: mit Visuals gilt visualDim
+            // (Electron-Standard 45%), ohne Visuals der stärkere Shade.
             Rectangle {
                 x: 0px; y: 0px;
                 width: parent.width; height: parent.height;
-                background: #000000b8;
+                background: #000000;
+                opacity: (root.visual-mode == "off" || !root.karaoke-visuals-enabled) ? 0.65 : root.visual-dim / 100.0;
+            }
+            // Typo-Echo-Overlay: Wort als Slint-Text über der Szene (Schrift
+            // lässt sich im CPU-Pixelbild nicht darstellen). Sichtbar bei
+            // aktivem Typo-Echo bzw. im Modus "typo-echo"; Fade/Deckkraft
+            // und Drift kommen aus Rust (typo-opacity inkl. Fade).
+            if root.typo-opacity > 0.01: Text {
+                x: root.typo-drift-x;
+                y: parent.height * 0.54 - root.typo-font-size / 2 + root.typo-drift-y;
+                width: parent.width;
+                height: root.typo-font-size;
+                text: root.typo-word;
+                color: root.typo-color;
+                opacity: root.typo-opacity;
+                font-size: root.typo-font-size;
+                font-weight: 900;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
             }
             VerticalLayout {
                 padding-left: 40px;
@@ -1281,7 +1363,7 @@ export component MainWindow inherits Window {
                                 background: #1ed760;
                             }
                             Text {
-                                text: root.lyric-status == "ready" ? "Läuft" : root.lyric-status;
+                                text: root.lyric-status == "ready" ? "Läuft" : root.lyric-status == "loading" ? "Lädt …" : root.lyric-status == "notfound" ? "Nicht gefunden" : root.lyric-status == "instrumental" ? "Instrumental" : root.lyric-status == "error" ? "Fehler" : "Karaoke";
                                 color: #ffffff;
                                 font-size: 13px;
                                 font-weight: 700;
@@ -1330,31 +1412,45 @@ export component MainWindow inherits Window {
                 // Zeilenliste (links ausgerichtet wie im Electron-Original)
                 if root.lyric-status == "ready": ScrollView {
                     vertical-stretch: 1;
+                    // Auto-Scroll folgt der aktiven Zeile (Rust berechnet
+                    // den Offset, ~43% der Höhe); Animation entspricht
+                    // dem weichen Track-Übergang im Electron-Original.
+                    content-y: -root.lyric-scroll-y;
+                    animate content-y { duration: 380ms; easing: ease-out; }
                     VerticalLayout {
                         alignment: start;
                         spacing: 0px;
                         for row[idx] in root.lyric-lines: Rectangle {
+                            width: root.karaoke-line-width;
                             height: 62px;
                             clip: true;
-                            base-txt := Text {
+                            // Aktive Zeile: Basis weiß 40 % (noch nicht
+                            // gesungen), darüber der gesungene Anteil in
+                            // Vollweiß, an der Fill-Breite abgeschnitten
+                            // (Electron-`.sp-lyric-fill`). Gesungene Zeilen
+                            // dunkler als kommende.
+                            Text {
                                 x: 0px; y: 0px;
+                                width: parent.width;
                                 height: 62px;
-                                text: row.text == "" ? "…" : row.text;
-                                color: #ffffff59;
+                                text: row.text;
+                                color: row.active ? #ffffff66 : row.past ? #ffffff3d : #ffffff6b;
                                 font-size: row.active ? 44px : 40px;
                                 font-weight: 800;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            if row.active: Rectangle {
+                            if row.active && row.fill > 0.001: Rectangle {
                                 x: 0px; y: 0px;
-                                width: base-txt.width * root.lyric-fill;
+                                width: parent.width * row.fill;
                                 height: 62px;
                                 clip: true;
+                                animate width { duration: 120ms; easing: linear; }
                                 Text {
                                     x: 0px; y: 0px;
+                                    width: root.karaoke-line-width;
                                     height: 62px;
-                                    text: row.text == "" ? "…" : row.text;
+                                    text: row.text;
                                     color: #ffffff;
                                     font-size: 44px;
                                     font-weight: 800;
@@ -1444,12 +1540,60 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                     }
                     Rectangle { }
+                    Rectangle {
+                        width: 28px; height: 28px;
+                        border-radius: 14px;
+                        background: #ffffff1a;
+                        Text {
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            text: "−";
+                            color: #ffffff;
+                            font-size: 16px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.lyric-offset-delta(-50); } }
+                    }
                     Text {
                         text: "Offset " + root.lyric-offset-label;
                         color: #ffffff;
                         font-size: 14px;
                         font-weight: 600;
                         vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 28px; height: 28px;
+                        border-radius: 14px;
+                        background: #ffffff1a;
+                        Text {
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            text: "+";
+                            color: #ffffff;
+                            font-size: 16px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.lyric-offset-delta(50); } }
+                    }
+                    if root.lyric-offset-ms != 0: Rectangle {
+                        width: 28px; height: 28px;
+                        border-radius: 14px;
+                        background: #ffffff1a;
+                        Text {
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            text: "0";
+                            color: #ffffff;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.lyric-offset-delta(0); } }
                     }
                     Rectangle { }
                     Text {
@@ -1875,6 +2019,17 @@ export component MainWindow inherits Window {
                             font-size: 12px;
                             wrap: TextWrap.word-wrap;
                         }
+                        Text { text: "Ticker"; color: #ffffff; font-size: 13px; font-weight: 700; }
+                        ticker-edit := LineEdit {
+                            text: root.ticker-text;
+                            placeholder-text: "z. B. Willkommen bei Joshuas Geburtstag";
+                        }
+                        Text {
+                            text: "Kurzer Begrüßungstext, der im Hintergrund hinterlegt wird. Leer lassen = aus.";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
                         Text { text: "Soloist WebSocket"; color: #ffffff; font-size: 13px; font-weight: 700; }
                         soloist-edit := LineEdit {
                             text: root.soloist-url;
@@ -1884,7 +2039,49 @@ export component MainWindow inherits Window {
                             text: "Visualizer-Balken aktiv";
                             checked: root.visualizer-enabled;
                         }
+                        main-lyrics-check := CheckBox {
+                            text: "Lyrics-Zeile auf dem Hauptbildschirm";
+                            checked: root.main-lyrics-enabled;
+                            toggled => { root.set-main-lyrics(main-lyrics-check.checked); }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Hintergrund-Blur"; color: #ffffff; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            SpotifyButton { text: "−"; clicked => { root.bg-blur-delta(-5); } }
+                            Text { text: "\{root.bg-blur} px"; color: #ffffff; font-size: 13px; width: 60px; horizontal-alignment: center; vertical-alignment: center; }
+                            SpotifyButton { text: "+"; clicked => { root.bg-blur-delta(5); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Karaoke-Zeitversatz (global)"; color: #ffffff; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            SpotifyButton { text: "−"; clicked => { root.lyric-offset-delta(-50); } }
+                            Text { text: "\{root.lyric-offset-ms} ms"; color: #ffffff; font-size: 13px; width: 76px; horizontal-alignment: center; vertical-alignment: center; }
+                            SpotifyButton { text: "+"; clicked => { root.lyric-offset-delta(50); } }
+                            if root.lyric-offset-ms != 0: SpotifyButton {
+                                text: "0";
+                                clicked => { root.lyric-offset-delta(0); }
+                            }
+                        }
+                        Text {
+                            text: "Gleicht Verzögerungen durch TV, Bluetooth oder Soundbar aus (+ = Text früher, − = später). Im Karaoke-Modus auch per ,/. einstellbar.";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
                         Text { text: "Karaoke-Visuals"; color: #ffffff; font-size: 15px; font-weight: 800; padding-top: 8px; }
+                        karaoke-viz-check := CheckBox {
+                            text: "Visuals aktiviert";
+                            checked: root.karaoke-visuals-enabled;
+                            toggled => { root.set-karaoke-visuals(karaoke-viz-check.checked); }
+                        }
+                        Text {
+                            text: "Master-Schalter für die musiksynchronen Visuals im Karaoke-Bild (Taste V schaltet den Modus durch).";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
                         Text { text: "Ziel-Bildrate der Visuals"; color: #b3b3b3; font-size: 13px; font-weight: 700; }
                         HorizontalLayout {
                             spacing: 8px;
@@ -1931,8 +2128,219 @@ export component MainWindow inherits Window {
                                 clicked => { root.set-visual-mode("off"); }
                             }
                         }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.visual-mode == "gravitational-lens" ? "● Linse" : "Linse";
+                                clicked => { root.set-visual-mode("gravitational-lens"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "liquid-chrome-metaballs" ? "● Liquid" : "Liquid";
+                                clicked => { root.set-visual-mode("liquid-chrome-metaballs"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "rorschach-ink" ? "● Rorschach" : "Rorschach";
+                                clicked => { root.set-visual-mode("rorschach-ink"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "xy-oscilloscope" ? "● XY" : "XY";
+                                clicked => { root.set-visual-mode("xy-oscilloscope"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.visual-mode == "halftone-popart" ? "● Halftone" : "Halftone";
+                                clicked => { root.set-visual-mode("halftone-popart"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "cover-tile-wave" ? "● Kachel" : "Kachel";
+                                clicked => { root.set-visual-mode("cover-tile-wave"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "fft-terrain-flyover" ? "● Terrain" : "Terrain";
+                                clicked => { root.set-visual-mode("fft-terrain-flyover"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "rutt-etra-relief" ? "● Rutt-Etra" : "Rutt-Etra";
+                                clicked => { root.set-visual-mode("rutt-etra-relief"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.visual-mode == "illuminati" ? "● Illuminati" : "Illuminati";
+                                clicked => { root.set-visual-mode("illuminati"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "gray-scott-rd" ? "● Gray-Scott" : "Gray-Scott";
+                                clicked => { root.set-visual-mode("gray-scott-rd"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "slit-scan" ? "● Slit-Scan" : "Slit-Scan";
+                                clicked => { root.set-visual-mode("slit-scan"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-mode == "typo-echo" ? "● Typo-Echo" : "Typo-Echo";
+                                clicked => { root.set-visual-mode("typo-echo"); }
+                            }
+                        }
                         Text {
-                            text: "Auto wechselt alle 12 s zwischen Fraktal, Moiré, Droste, Kaleidoskop und Wellen.";
+                            text: "Auto wechselt alle 12 s zwischen den unten ausgewählten Szenen.";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        Text { text: "Qualität"; color: #b3b3b3; font-size: 13px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.visual-quality == "auto" ? "● Auto" : "Auto";
+                                clicked => { root.set-visual-quality("auto"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-quality == "low" ? "● Niedrig" : "Niedrig";
+                                clicked => { root.set-visual-quality("low"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-quality == "medium" ? "● Mittel" : "Mittel";
+                                clicked => { root.set-visual-quality("medium"); }
+                            }
+                            SpotifyButton {
+                                text: root.visual-quality == "high" ? "● Hoch" : "Hoch";
+                                clicked => { root.set-visual-quality("high"); }
+                            }
+                        }
+                        Text { text: "Auto-Szenen"; color: #b3b3b3; font-size: 13px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.auto-julia ? "● Julia" : "Julia";
+                                clicked => { root.toggle-auto-scene("fractal:julia"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-kaleido ? "● Kaleido" : "Kaleido";
+                                clicked => { root.toggle-auto-scene("fractal:kaleido"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-waves ? "● Wellen" : "Wellen";
+                                clicked => { root.toggle-auto-scene("fractal:waves"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-moire ? "● Moiré" : "Moiré";
+                                clicked => { root.toggle-auto-scene("moire-interference"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-droste ? "● Droste" : "Droste";
+                                clicked => { root.toggle-auto-scene("droste-cover-zoom"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.auto-lens ? "● Linse" : "Linse";
+                                clicked => { root.toggle-auto-scene("gravitational-lens"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-liquid ? "● Liquid" : "Liquid";
+                                clicked => { root.toggle-auto-scene("liquid-chrome-metaballs"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-rorschach ? "● Rorschach" : "Rorschach";
+                                clicked => { root.toggle-auto-scene("rorschach-ink"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-xy ? "● XY" : "XY";
+                                clicked => { root.toggle-auto-scene("xy-oscilloscope"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.auto-halftone ? "● Halftone" : "Halftone";
+                                clicked => { root.toggle-auto-scene("halftone-popart"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-tilewave ? "● Kachel" : "Kachel";
+                                clicked => { root.toggle-auto-scene("cover-tile-wave"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-terrain ? "● Terrain" : "Terrain";
+                                clicked => { root.toggle-auto-scene("fft-terrain-flyover"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-rutetra ? "● Rutt-Etra" : "Rutt-Etra";
+                                clicked => { root.toggle-auto-scene("rutt-etra-relief"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SpotifyButton {
+                                text: root.auto-illuminati ? "● Illuminati" : "Illuminati";
+                                clicked => { root.toggle-auto-scene("illuminati"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-gray ? "● Gray-Scott" : "Gray-Scott";
+                                clicked => { root.toggle-auto-scene("gray-scott-rd"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-slit ? "● Slit-Scan" : "Slit-Scan";
+                                clicked => { root.toggle-auto-scene("slit-scan"); }
+                            }
+                            SpotifyButton {
+                                text: root.auto-typo ? "● Typo-Echo" : "Typo-Echo";
+                                clicked => { root.toggle-auto-scene("typo-echo"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Visual-Intensität"; color: #ffffff; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            SpotifyButton { text: "−"; clicked => { root.visual-intensity-delta(-10); } }
+                            Text { text: "\{root.visual-intensity-pct} %"; color: #ffffff; font-size: 13px; width: 60px; horizontal-alignment: center; vertical-alignment: center; }
+                            SpotifyButton { text: "+"; clicked => { root.visual-intensity-delta(10); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Hintergrund-Abdunklung"; color: #ffffff; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            SpotifyButton { text: "−"; clicked => { root.visual-dim-delta(-5); } }
+                            Text { text: "\{root.visual-dim} %"; color: #ffffff; font-size: 13px; width: 60px; horizontal-alignment: center; vertical-alignment: center; }
+                            SpotifyButton { text: "+"; clicked => { root.visual-dim-delta(5); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Visual-Sync-Versatz"; color: #ffffff; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            SpotifyButton { text: "−"; clicked => { root.visual-offset-delta(-10); } }
+                            Text { text: "\{root.visual-offset-ms} ms"; color: #ffffff; font-size: 13px; width: 76px; horizontal-alignment: center; vertical-alignment: center; }
+                            SpotifyButton { text: "+"; clicked => { root.visual-offset-delta(10); } }
+                            if root.visual-offset-ms != 0: SpotifyButton {
+                                text: "0";
+                                clicked => { root.visual-offset-delta(0); }
+                            }
+                        }
+                        Text {
+                            text: "Sync-Versatz: + = Visuals später (z. B. bei Bluetooth-/TV-Verzögerung), − = früher.";
+                            color: #b3b3b3;
+                            font-size: 12px;
+                            wrap: TextWrap.word-wrap;
+                        }
+                        typo-check := CheckBox {
+                            text: "Typo-Echo über Visuals";
+                            checked: root.typo-echo-enabled;
+                            toggled => { root.set-typo-echo(typo-check.checked); }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Typo-Deckkraft"; color: #ffffff; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { }
+                            SpotifyButton { text: "−"; clicked => { root.typo-opacity-delta(-5); } }
+                            Text { text: "\{root.typo-opacity-pct} %"; color: #ffffff; font-size: 13px; width: 60px; horizontal-alignment: center; vertical-alignment: center; }
+                            SpotifyButton { text: "+"; clicked => { root.typo-opacity-delta(5); } }
+                        }
+                        Text {
+                            text: "Zeigt das prägnanteste Wort der Lyricszeile (Fallback: Songtitel) groß und dezent über der Visual-Szene. Im Modus „Typo-Echo“ läuft der Hintergrund Helligkeit-gedämpft mit 80 % Deckkraft.";
                             color: #b3b3b3;
                             font-size: 12px;
                             wrap: TextWrap.word-wrap;
@@ -1949,7 +2357,7 @@ export component MainWindow inherits Window {
                                 text: "Speichern";
                                 primary: true;
                                 clicked => {
-                                    root.save-settings(soloist-edit.text, jam-edit.text, root.target-fps, viz-check.checked);
+                                    root.save-settings(soloist-edit.text, jam-edit.text, root.target-fps, viz-check.checked, ticker-edit.text);
                                     root.show-settings = false;
                                 }
                             }

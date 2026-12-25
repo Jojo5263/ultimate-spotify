@@ -16,6 +16,8 @@ pub struct TrackInfo {
     pub album: Option<String>,
     pub cover: Option<String>,
     pub duration_ms: Option<u64>,
+    /// Datenbank-Tempo, falls vom Anbieter geliefert (Electron-Feld `bpm`).
+    pub bpm: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +163,11 @@ pub fn normalize_track(entity: &Value) -> Option<TrackInfo> {
         .and_then(Value::as_u64)
         .or_else(|| entity.get("duration_ms").and_then(Value::as_u64));
 
+    let bpm = entity
+        .get("bpm")
+        .and_then(Value::as_f64)
+        .filter(|b| *b >= 30.0 && *b <= 300.0);
+
     Some(TrackInfo {
         uri: str_field(entity, "uri").unwrap_or("").to_string(),
         name,
@@ -168,6 +175,7 @@ pub fn normalize_track(entity: &Value) -> Option<TrackInfo> {
         album,
         cover,
         duration_ms,
+        bpm,
     })
 }
 

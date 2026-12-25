@@ -608,24 +608,115 @@ pub fn parse_ttml(ttml: &str) -> (Vec<LyricLine>, bool) {
 
 // ── Zeitliche Auswertung (Füllstand, aktuelle Zeile) ─────────────────────
 
-/// Endzeiten schätzen: nächste Zeile (bzw. Songende), nie über der Dauer.
+fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    v.clamp(lo, hi)
+}
+
+/// Endzeiten schätzen wie `withLineEnds` im Electron-Original: das
+/// gesungene Ende folgt dem Zeilen-Tempo (ms/Zeichen, Median der
+/// Nachbarzeilen) bzw. den Wortzeiten und wird auf den nächsten
+/// Zeilenstart gedeckelt. So bleibt zwischen gesungener Zeile und
+/// nächster Zeile eine echte Pause statt dass die Füllung bis zum
+/// nächsten Start „ausläuft“. Leere Pausenmarker enden sofort.
 pub fn line_ends(lines: &[LyricLine], duration_ms: i64) -> Vec<i64> {
+    // Gesangs-Tempo aus Zeilen mit normalem Abstand (Median, geklemmt).
+    let mut paces: Vec<f64> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.text.is_empty() {
+            continue;
+        }
+        if let (Some(start), Some(next)) = (
+            line.start_ms,
+            lines.get(i + 1).and_then(|n| n.start_ms),
+        ) {
+            let gap = next - start;
+            if gap > 0 && gap <= 12_000 {
+                let chars = line.text.chars().count().max(1) as f64;
+                paces.push(gap as f64 / chars);
+            }
+        }
+    }
+    let pace = if paces.is_empty() {
+        85.0
+    } else {
+        paces.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mid = paces.len() / 2;
+        let median = if paces.len() % 2 == 1 {
+            paces[mid]
+        } else {
+            (paces[mid - 1] + paces[mid]) / 2.0
+        };
+        clamp_f64(median, 45.0, 220.0)
+    };
+
     let mut ends = Vec::with_capacity(lines.len());
     for (i, line) in lines.iter().enumerate() {
         let start = line.start_ms.unwrap_or(0);
-        let mut end = lines
+        if line.text.is_empty() {
+            ends.push(start);
+            continue;
+        }
+        let ceiling = lines
             .get(i + 1)
             .and_then(|n| n.start_ms)
-            .unwrap_or(if duration_ms > 0 { duration_ms } else { start + 5000 });
-        if duration_ms > 0 {
-            end = end.min(duration_ms);
-        }
-        if end <= start {
-            end = start + 1000;
-        }
-        ends.push(end);
+            .unwrap_or(if duration_ms > start {
+                duration_ms
+            } else {
+                start + 8000
+            });
+        let estimated = if line.words.is_empty() {
+            let chars = line.text.chars().count().max(1) as f64;
+            start + clamp_f64(chars * pace, 1200.0, 10_000.0) as i64
+        } else {
+            let first = line.words[0].start_ms;
+            let last = line.words[line.words.len() - 1].start_ms;
+            let avg_step = if line.words.len() > 1 {
+                (last - first) as f64 / (line.words.len() - 1) as f64
+            } else {
+                450.0
+            };
+            last + clamp_f64(avg_step, 300.0, 1500.0) as i64
+        };
+        ends.push(ceiling.min((start + 300).max(estimated)));
     }
     ends
+}
+
+/// Zeitmarker für ungetaktete (Plain-)Zeilen schätzen: gleichmäßig
+/// nach Textlänge über die Songdauer verteilt (Leerzeilen als
+/// kurze Pause gewichtet). Synced Zeilen bleiben unverändert – so
+/// laufen Plain-Texte proportional zur Wiedergabe durch (wie der
+/// PlainLyrics-Modus im Electron-Original), statt dass die
+/// Auswertung ohne Zeiten sofort auf der letzten Zeile landet.
+pub fn with_estimated_times(lines: &[LyricLine], duration_ms: i64) -> Vec<LyricLine> {
+    if duration_ms <= 0
+        || lines.is_empty()
+        || lines.iter().any(|l| l.start_ms.is_some())
+    {
+        return lines.to_vec();
+    }
+    let weight = |l: &LyricLine| -> f64 {
+        if l.text.is_empty() {
+            16.0
+        } else {
+            l.text.chars().count() as f64 + 1.0
+        }
+    };
+    let total: f64 = lines.iter().map(weight).sum();
+    if total <= 0.0 {
+        return lines.to_vec();
+    }
+    let mut cursor = 0f64;
+    lines
+        .iter()
+        .map(|l| {
+            let start = (duration_ms as f64 * cursor / total).round() as i64;
+            cursor += weight(l);
+            let mut line = l.clone();
+            line.start_ms = Some(start);
+            line
+        })
+        .collect()
 }
 
 /// Wort-Zeiträume: echte Wortzeiten, sonst (wie im Original) gleichmäßig
@@ -1167,14 +1258,15 @@ pub fn fetch_lyrics(q: &LyricsQuery, force: bool) -> LyricsState {
 
     let deadline = std::time::Instant::now() + Duration::from_millis(4500);
     let mut found: Vec<Candidate> = Vec::new();
-    let mut done = 0;
-    while done < 2 {
+    let mut received = 0;
+    while received < 2 {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
             break;
         }
         match rx.recv_timeout(remaining) {
             Ok(Some(c)) => {
+                received += 1;
                 let exact_synced = c.exact && c.synced;
                 let instrumental = c.instrumental;
                 found.push(c);
@@ -1182,13 +1274,8 @@ pub fn fetch_lyrics(q: &LyricsQuery, force: bool) -> LyricsState {
                     break;
                 }
             }
-            Ok(None) => done += 1,
+            Ok(None) => received += 1,
             Err(_) => break,
-        }
-        // Kanal geschlossen (beide Threads fertig)?
-        if done == 0 {
-            // Zähle abgeschlossene Sender über try_recv-Schleife weiter;
-            // einfach: wenn kein Thread mehr sendet, kommt gleich ein Err.
         }
     }
 
@@ -1208,22 +1295,32 @@ pub fn fetch_lyrics(q: &LyricsQuery, force: bool) -> LyricsState {
             source: c.source,
             synced: c.synced,
         },
-        None => match fetch_plain_ovh(q) {
-            Some(c) => LyricsState {
-                key: key.clone(),
-                status: LyricsStatus::Ready,
-                lines: c.lines,
-                source: c.source,
-                synced: false,
-            },
-            None => LyricsState {
-                key: key.clone(),
-                status: LyricsStatus::NotFound,
-                lines: Vec::new(),
-                source: String::new(),
-                synced: false,
-            },
-        },
+        None => {
+            // Plain-Fallback mit eigener Zeitgrenze: ein hängender
+            // Request darf den Karaoke-Screen nicht auf „Lädt …“
+            // festhalten (der Thread läuft im Hintergrund weiter).
+            let (ptx, prx) = mpsc::channel::<Option<Candidate>>();
+            let q_plain = q.clone();
+            std::thread::spawn(move || {
+                let _ = ptx.send(fetch_plain_ovh(&q_plain));
+            });
+            match prx.recv_timeout(Duration::from_millis(4000)) {
+                Ok(Some(c)) => LyricsState {
+                    key: key.clone(),
+                    status: LyricsStatus::Ready,
+                    lines: c.lines,
+                    source: c.source,
+                    synced: false,
+                },
+                _ => LyricsState {
+                    key: key.clone(),
+                    status: LyricsStatus::NotFound,
+                    lines: Vec::new(),
+                    source: String::new(),
+                    synced: false,
+                },
+            }
+        }
     };
     store_cache(&state);
     state
@@ -1303,11 +1400,39 @@ mod tests {
             LyricLine { start_ms: Some(10_000), text: "b".into(), words: vec![] },
         ];
         let ends = line_ends(&lines, 20_000);
-        let (idx, _fill, pause) = current_line(&lines, &ends, 5_000);
+        // Ein-Zeichen-Zeile: geschätztes Ende bei 1200ms (Mindestlänge),
+        // danach Pause bis zur nächsten Zeile (Electron-Semantik).
+        assert_eq!(ends[0], 1_200);
+        let (idx, _fill, pause) = current_line(&lines, &ends, 500);
         assert_eq!(idx, Some(0));
         assert!(!pause);
+        let (idx, _fill, pause) = current_line(&lines, &ends, 5_000);
+        assert_eq!(idx, Some(0));
+        assert!(pause);
         let (idx, _fill, pause) = current_line(&lines, &ends, 29_000);
         assert_eq!(idx, Some(1));
         assert!(pause);
+    }
+
+    #[test]
+    fn estimated_times_distribute_plain_lines_over_duration() {
+        let plain = vec![
+            LyricLine { start_ms: None, text: "eins zwei".into(), words: vec![] },
+            LyricLine { start_ms: None, text: String::new(), words: vec![] },
+            LyricLine { start_ms: None, text: "drei vier fuenf".into(), words: vec![] },
+        ];
+        let timed = with_estimated_times(&plain, 9_000);
+        assert_eq!(timed[0].start_ms, Some(0));
+        let s1 = timed[1].start_ms.unwrap();
+        let s2 = timed[2].start_ms.unwrap();
+        assert!(s1 > 0 && s1 < s2 && s2 < 9_000, "starts {s1} {s2}");
+        // Synced Zeilen bleiben unverändert, ohne Dauer auch nicht angefasst.
+        let synced = vec![LyricLine { start_ms: Some(42), text: "x".into(), words: vec![] }];
+        assert_eq!(with_estimated_times(&synced, 9_000)[0].start_ms, Some(42));
+        assert_eq!(with_estimated_times(&plain, 0)[0].start_ms, None);
+        // Mit geschätzten Zeiten landet die Auswertung nicht auf der letzten Zeile.
+        let ends = line_ends(&timed, 9_000);
+        let (idx, _, _) = current_line(&timed, &ends, 100);
+        assert_eq!(idx, Some(0));
     }
 }

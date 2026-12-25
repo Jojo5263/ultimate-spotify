@@ -1,0 +1,14 @@
+Slice C — Audio-Engine-Parität
+Den vereinfachten FeatureTracker zur Electron-Engine angleichen: BPM-Erkennung mit Confidence, Grid-Lock (visualFixedBpm, bpmGridStrength, visualReactionsPerBeat, Datenbank-BPM falls Soloist das Feld liefert), Onset-Schwellen (Median/MAD), Sustain-Werte für Haltenote-Effekte. Dazu die Regler: visualSensitivity, visualBassGain/MidGain/HighGain, visualPunch, visualSpeed, visualBeam/Jump/HoldScale, visualGentle + visualStyle (balanced/concert) + visualReducedMotion als Deckel, visualColorSource/visualPresetPalette, visualDrosteDirection und die drei Presets (Party/Techno/Wohnzimmer) aus config.ts.
+Slice D — Statefulle Szenen
+- Gray-Scott: Reaktions-Diffusions-Simulation auf kleinem Gitter (zustandsbehaftet, im Renderer-Thread weitergerechnet)
+- Slit-Scan: Ringpuffer aus Frames der letzten Sekunden, mittiger Schlitz
+- Typo-Echo: als Slint-Text-Overlay über der Szene statt im Pixel-Renderer (Schrift ist im CPU-Bild nicht darstellbar), mit visualTypoEchoEnabled/Opacity
+- Illuminati: Näherung als Formel-Szene (Sonne + perspektivisches Gitter)
+Slice E — Figuren, Mix, MLG
+- Figures/Mix: Sprites (statische Bilder + animierte GIFs, image-Crate kann GIF schon) werden über die Fraktal-Szene gezeichnet — Bewegung nach visualFormation, Skalierung/Sprünge über Beat, visualMaxFigures, visualFigureSet, eigene Figuren-Ordner.
+- MLG: Clips per ffmpeg als Rohframes in den Render-Thread einspeisen (480×270, Loop) — der aufwendigste Punkt, zuletzt.
+Slice F — Lyrics-Provider & Services
+- Fehlende Provider (Genius, Kugou, Musixmatch, NetEase, QQ), Kandidaten-Liste im Karaoke („Erneut suchen“ zeigt Treffer), Pin + Offset pro Song, Scoring-Abgleich.
+- AutoFade (per pactl Pegel fahren, soft/dj), SkipGuard gegen Jam-Skips, persistente Play-History, Soloist-Verwaltung (Start/Restart, Key-Status), Welcome-/Pairing-/Offline-Screens, Fenster-/Display-Modus persistent, Capture-Gating bei minimiertem Fenster.
+Jedes Slice endet mit Unit-Tests (Electron-Tests als Vorlage, wo die Logik pur ist) und der Echt-Screenshot-Prüfung gegen laufende Musik (nicht Demo). Windows-, Host-Deck- und Hub-Themen bleiben bewusst draußen.

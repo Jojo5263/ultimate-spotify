@@ -29,5 +29,5 @@ hub.config.json
 *.f32
 .aider*
 
-# Native (Rust/Slint) build artifacts
-native/target/
+# Native (Rust/Slint) build artifacts (archiviert, siehe archive/)
+archive/native-rust/target/

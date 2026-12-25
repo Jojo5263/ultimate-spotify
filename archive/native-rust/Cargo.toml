@@ -22,3 +22,7 @@ slint-build = "1"
 
 [profile.release]
 opt-level = 3
+# Thin-LTO über die Crate-Grenzen (Slint/math-lastige Pfade) bei moderater
+# Compile-Zeit; strip hält das TV-Binary klein.
+lto = "thin"
+strip = true

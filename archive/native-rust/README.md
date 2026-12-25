@@ -1,5 +1,10 @@
 # Ultimate Spotify — native (Slint/Rust)
 
+> **Archiviert (Dezember 2026):** Diese Fassung wird nicht mehr
+> weiterentwickelt. Die aktive App ist die Electron-Fassung im Repo-Root.
+> Siehe [`../README.md`](../README.md). Der folgende Text beschreibt den
+> letzten Stand des aufgegebenen Rust-Ports.
+
 Native Neufassung der Electron-App. Die Electron-Fassung im Repo-Root
 bleibt unverändert funktionsfähig, bis die Rust-Fassung Parität erreicht.
 
