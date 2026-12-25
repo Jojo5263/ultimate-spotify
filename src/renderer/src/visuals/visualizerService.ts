@@ -4,7 +4,7 @@ import {
   TECHNO_VISUAL_SETTINGS,
   CALM_VISUAL_SETTINGS,
   clampVisualSensitivity,
-  clampVisualReactionsPerBeat,
+  clampReactionsPerBeat,
   clampFixedBpm,
   clampBpmGridStrength,
   clampNumber
@@ -31,7 +31,7 @@ function applyPreset(engine: AudioReactiveEngine, preset: PresetName): void {
 export function createAudioEngine(settings: Settings, preset?: PresetName): AudioReactiveEngine {
   const engine = new AudioReactiveEngine()
   engine.setSensitivity(clampVisualSensitivity(settings.visualSensitivity))
-  engine.setReactionsPerBeat(clampVisualReactionsPerBeat(settings.visualReactionsPerBeat))
+  engine.setReactionsPerBeat(clampReactionsPerBeat(settings.visualReactionsPerBeat))
   engine.setFixedBpm(clampFixedBpm(settings.visualFixedBpm))
   engine.setBpmGridStrength(clampBpmGridStrength(settings.bpmGridStrength))
   engine.setBassGain(clampNumber(settings.visualBassGain, 0, 2, 1))

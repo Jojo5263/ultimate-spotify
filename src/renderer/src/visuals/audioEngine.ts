@@ -1161,6 +1161,8 @@ export class AudioReactiveEngine {
   private gatedAcc = 0
   private lastSubIdx = -1
   private lastSubBeatCount = -1
+  /** Phasenanker der letzten Sub-Beat-Auswertung (Basis von lastSubIdx). */
+  private lastSubAnchorAt = -Infinity
   private sensitivity = 1
   private fixedBpm = 0
   private bassGain = 1
@@ -1287,6 +1289,7 @@ export class AudioReactiveEngine {
     shift(this.pendingSnares)
     shift(this.pendingHats)
     this.phaseAnchorAt += delta
+    this.lastSubAnchorAt += delta
     this.gatedAnchorAt += delta
     this.lastBeatDueAt += delta
     this.lastKickDueAt += delta
@@ -1310,6 +1313,8 @@ export class AudioReactiveEngine {
     this.gatedAcc = 1 - this.reactionsPerBeat
     this.lastSubIdx = -1
     this.lastSubBeatCount = -1
+    // Resync über den beatCount-Zweig unten, nicht als Ankerwechsel werten.
+    this.lastSubAnchorAt = this.phaseAnchorAt
   }
 
   /** Onset-Empfindlichkeit (0.5 = zurückhaltender, 2 = sehr reaktiv). */
@@ -1478,6 +1483,7 @@ export class AudioReactiveEngine {
     this.gatedAcc = 1 - this.reactionsPerBeat
     this.lastSubIdx = -1
     this.lastSubBeatCount = -1
+    this.lastSubAnchorAt = -Infinity
     this.beatCount = 0
     this.lastBeatDueAt = -Infinity
     this.lastKickDueAt = -Infinity
@@ -2334,10 +2340,23 @@ export class AudioReactiveEngine {
     if (this.reactionsPerBeat > 1 && this.phaseAnchorAt !== -Infinity && this.canRunSubGrid()) {
       const elapsedBeats = (nowMs - this.phaseAnchorAt) / periodMs
       const idx = Math.floor(elapsedBeats * this.reactionsPerBeat)
-      if (this.lastSubBeatCount !== this.beatCount) {
+      if (this.phaseAnchorAt !== this.lastSubAnchorAt) {
+        // Echter Beat hat den Anker neu gesetzt (Pending-/Ambient-/
+        // Snap-Kick): Slot k=0 ist bereits als Beat-Trigger gezählt,
+        // Sub-Slots danach auf neuer Index-Basis zählen.
         this.lastSubBeatCount = this.beatCount
-        this.lastSubIdx = idx
-      } else if (idx > this.lastSubIdx) {
+        this.lastSubIdx = 0
+      } else if (this.lastSubBeatCount !== this.beatCount) {
+        this.lastSubBeatCount = this.beatCount
+        // Nur Ghost-Beat(s): Anker und Index-Basis bleiben gleich, also
+        // lastSubIdx behalten und fällige Slots unten feuern statt sie
+        // beim beatCount-Sync zu verschlucken. Einzige Ausnahme: der
+        // Resync nach setReactionsPerBeat (lastSubIdx=-1) springt auf
+        // idx, statt alte Slots gebündelt nachzuholen.
+        if (this.lastSubIdx < 0) this.lastSubIdx = idx
+      }
+      this.lastSubAnchorAt = this.phaseAnchorAt
+      if (idx > this.lastSubIdx) {
         for (let k = this.lastSubIdx + 1; k <= idx; k += 1) {
           const dueAt = this.phaseAnchorAt + (k * periodMs) / this.reactionsPerBeat
           if (dueAt > nowMs + 1) break
